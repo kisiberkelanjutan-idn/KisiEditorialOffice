@@ -687,6 +687,10 @@
         var drawer = document.createElement('div');
         drawer.id = 'keo-drawer';
         drawer.className = 'keo-drawer' + (state.drawerOpen ? ' keo-open' : '');
+        drawer.setAttribute('tabindex', '-1');
+        drawer.setAttribute('role', 'dialog');
+        drawer.setAttribute('aria-modal', 'true');
+        drawer.setAttribute('aria-label', 'Ceklist Panduan Keputusan Editor');
 
         drawer.innerHTML = '<div class="keo-drawer-header">' +
             '<div><h3 class="keo-drawer-title">📋 Ceklist Panduan Keputusan Editor</h3>' +
@@ -703,6 +707,13 @@
             state.drawerOpen = open;
             backdrop.classList.toggle('keo-open', open);
             drawer.classList.toggle('keo-open', open);
+            if (open) {
+                try {
+                    drawer.focus({ preventScroll: true });
+                } catch (e) {
+                    drawer.focus();
+                }
+            }
         }
 
         if (actionBox) {
@@ -877,7 +888,61 @@
         fetchChecklistState(ctx);
     }
 
+    function isInsideKeoOverlay(node) {
+        if (!node || !node.closest) {
+            return false;
+        }
+        return !!node.closest('#keo-drawer, #keo-drawer-backdrop, #keo-pill-trigger, #keo-confirm-overlay, #keo-toast');
+    }
+
+    function installRekaUiIsolationShield() {
+        if (window._keoIsolationShieldInstalled) {
+            return;
+        }
+        window._keoIsolationShieldInstalled = true;
+
+        // Prevent Reka UI DismissableLayer / FocusScope (which sets pointer-events:none on body)
+        // from intercepting clicks/focus inside KEO drawer or closing the OJS Workflow modal.
+        ['pointerdown', 'mousedown', 'focusin', 'focusout'].forEach(function (evtName) {
+            window.addEventListener(evtName, function (ev) {
+                if (isInsideKeoOverlay(ev.target)) {
+                    ev.stopPropagation();
+                }
+            }, true);
+        });
+
+        // Lock background scrolling when wheel/touch occurs on the backdrop, and keep wheel inside drawer isolated.
+        ['wheel', 'touchmove'].forEach(function (evtName) {
+            window.addEventListener(evtName, function (ev) {
+                if (!state.drawerOpen) {
+                    return;
+                }
+                if (ev.target && ev.target.closest && ev.target.closest('#keo-drawer-backdrop')) {
+                    ev.preventDefault();
+                    ev.stopPropagation();
+                    return;
+                }
+                if (ev.target && ev.target.closest && ev.target.closest('#keo-drawer')) {
+                    ev.stopPropagation();
+                }
+            }, { capture: true, passive: false });
+        });
+
+        window.addEventListener('keydown', function (ev) {
+            if (state.drawerOpen && ev.key === 'Escape') {
+                ev.preventDefault();
+                ev.stopPropagation();
+                var drawer = document.getElementById('keo-drawer');
+                var backdrop = document.getElementById('keo-drawer-backdrop');
+                state.drawerOpen = false;
+                if (drawer) drawer.classList.remove('keo-open');
+                if (backdrop) backdrop.classList.remove('keo-open');
+            }
+        }, true);
+    }
+
     function boot() {
+        installRekaUiIsolationShield();
         syncContextAndLoad();
 
         // Watch Vue 3 SPA navigation and stage tab switches

@@ -337,14 +337,21 @@
             ? 'keo-badge keo-badge-ok'
             : 'keo-badge keo-badge-warn';
 
+        var coreChecked = Number(readiness.core_checked || 0);
+        var coreTotal = Number(readiness.core_total || 0);
+        var corePct = coreTotal > 0 ? Math.round((coreChecked / coreTotal) * 100) : 100;
+
         var html = '';
 
         html += '<div class="keo-status-strip">';
+        html += '<div class="keo-status-strip-row">';
         html += '<div><strong>Progres Core:</strong> <span id="keo-core-counter" class="' + readyBadgeClass + '">' +
-            Number(readiness.core_checked || 0) + '/' + Number(readiness.core_total || 0) + '</span> ' +
+            coreChecked + '/' + coreTotal + ' (' + corePct + '%)</span> ' +
             '&middot; <strong>Gold Standard:</strong> <span id="keo-rec-counter" class="keo-badge keo-badge-rec">' +
             Number(readiness.recommended_checked || 0) + '/' + Number(readiness.recommended_total || 0) + '</span></div>';
         html += '<div class="keo-badge keo-badge-std">' + escapeHtml(modeLabel) + '</div>';
+        html += '</div>';
+        html += '<div class="keo-progress-track keo-progress-track-light"><div class="keo-progress-fill" id="keo-strip-progress-fill" style="width:' + corePct + '%;"></div></div>';
         html += '</div>';
 
         // Auto-check signals & category template guidance
@@ -571,22 +578,36 @@
             return;
         }
         var r = state.data.readiness || {};
+        var coreChecked = Number(r.core_checked || 0);
+        var coreTotal = Number(r.core_total || 0);
+        var corePct = coreTotal > 0 ? Math.round((coreChecked / coreTotal) * 100) : 100;
+
         var coreEl = document.getElementById('keo-core-counter');
         if (coreEl) {
-            coreEl.textContent = Number(r.core_checked || 0) + '/' + Number(r.core_total || 0);
+            coreEl.textContent = coreChecked + '/' + coreTotal + ' (' + corePct + '%)';
             coreEl.className = 'keo-badge ' + ((r.missing_core && r.missing_core.length === 0) ? 'keo-badge-ok' : 'keo-badge-warn');
         }
         var recEl = document.getElementById('keo-rec-counter');
         if (recEl) {
             recEl.textContent = Number(r.recommended_checked || 0) + '/' + Number(r.recommended_total || 0);
         }
+        var drawerPct = document.getElementById('keo-drawer-progress-label');
+        if (drawerPct) {
+            drawerPct.textContent = coreChecked + '/' + coreTotal + ' Item Core Terpenuhi (' + corePct + '%)';
+        }
+        ['keo-drawer-progress-fill', 'keo-strip-progress-fill', 'keo-action-progress-fill'].forEach(function (fillId) {
+            var fillEl = document.getElementById(fillId);
+            if (fillEl) {
+                fillEl.style.width = corePct + '%';
+            }
+        });
         var pillBadge = document.getElementById('keo-pill-badge');
         if (pillBadge) {
             pillBadge.textContent = Number(r.total_checked || 0) + '/' + Number(r.total_items || 0);
         }
         var boxBadge = document.getElementById('keo-action-box-badge');
         if (boxBadge) {
-            boxBadge.textContent = 'Core ' + Number(r.core_checked || 0) + '/' + Number(r.core_total || 0) + ' · Total ' + Number(r.total_checked || 0) + '/' + Number(r.total_items || 0);
+            boxBadge.textContent = 'Core ' + coreChecked + '/' + coreTotal + ' (' + corePct + '%)';
         }
     }
 
@@ -655,8 +676,11 @@
 
     function renderWorkflowDrawerUi(stageLabel) {
         var r = state.data.readiness || {};
+        var coreChecked = Number(r.core_checked || 0);
+        var coreTotal = Number(r.core_total || 0);
+        var corePct = coreTotal > 0 ? Math.round((coreChecked / coreTotal) * 100) : 100;
 
-        // 1. Docked card right inside OJS 3.5 Workflow Decision Panel ([data-cy="workflow-action-items"])
+        // 1. Smart-Docking: Mount inside OJS 3.5 Workflow Decision Panel or header actions when available
         var actionContainer = document.querySelector('[data-cy="workflow-action-items"]');
         var actionBox = null;
         if (actionContainer) {
@@ -665,20 +689,24 @@
             actionBox.className = 'keo-action-box';
             actionBox.innerHTML = '<div class="keo-action-box-title">' +
                 '<span>📋 Ceklist Keputusan</span>' +
-                '<span id="keo-action-box-badge" class="keo-badge keo-badge-core">Core ' + Number(r.core_checked || 0) + '/' + Number(r.core_total || 0) + ' · Total ' + Number(r.total_checked || 0) + '/' + Number(r.total_items || 0) + '</span>' +
+                '<span id="keo-action-box-badge" class="keo-badge keo-badge-core">Core ' + coreChecked + '/' + coreTotal + ' (' + corePct + '%)</span>' +
                 '</div>' +
                 '<div class="keo-action-box-sub">Panduan ' + escapeHtml(stageLabel) + ' sebelum memilih keputusan di bawah.</div>' +
+                '<div class="keo-progress-track keo-progress-track-light" style="margin-bottom:8px;"><div class="keo-progress-fill" id="keo-action-progress-fill" style="width:' + corePct + '%;"></div></div>' +
                 '<button type="button" class="keo-action-open-btn" id="keo-action-open-btn">Buka Ceklist Keputusan</button>';
             actionContainer.insertBefore(actionBox, actionContainer.firstChild);
         }
 
-        // 2. Floating quick-access pill
-        var pill = document.createElement('button');
-        pill.type = 'button';
-        pill.id = 'keo-pill-trigger';
-        pill.className = 'keo-pill-trigger';
-        pill.innerHTML = '<span>📋 Ceklist Keputusan · ' + escapeHtml(stageLabel) + '</span>' +
-            '<span class="keo-pill-badge" id="keo-pill-badge">' + Number(r.total_checked || 0) + '/' + Number(r.total_items || 0) + '</span>';
+        // 2. Fallback floating quick-access pill only when docked action container is absent
+        var pill = null;
+        if (!actionBox) {
+            pill = document.createElement('button');
+            pill.type = 'button';
+            pill.id = 'keo-pill-trigger';
+            pill.className = 'keo-pill-trigger';
+            pill.innerHTML = '<span>📋 Ceklist Keputusan · ' + escapeHtml(stageLabel) + '</span>' +
+                '<span class="keo-pill-badge" id="keo-pill-badge">' + Number(r.total_checked || 0) + '/' + Number(r.total_items || 0) + '</span>';
+        }
 
         var backdrop = document.createElement('div');
         backdrop.id = 'keo-drawer-backdrop';
@@ -693,13 +721,19 @@
         drawer.setAttribute('aria-label', 'Ceklist Panduan Keputusan Editor');
 
         drawer.innerHTML = '<div class="keo-drawer-header">' +
-            '<div><h3 class="keo-drawer-title">📋 Ceklist Panduan Keputusan Editor</h3>' +
-            '<div class="keo-drawer-sub">' + escapeHtml(stageLabel) + ' · Naskah #' + Number(state.submissionId) + ' (Khusus Editor)</div></div>' +
+            '<div style="flex:1 1 auto;min-width:0;"><h3 class="keo-drawer-title">📋 Ceklist Panduan Keputusan Editor</h3>' +
+            '<div class="keo-drawer-sub">' + escapeHtml(stageLabel) + ' · Naskah #' + Number(state.submissionId) + ' (Khusus Editor)</div>' +
+            '<div class="keo-drawer-progress">' +
+            '<div class="keo-drawer-progress-meta"><span id="keo-drawer-progress-label">' + coreChecked + '/' + coreTotal + ' Item Core Terpenuhi (' + corePct + '%)</span></div>' +
+            '<div class="keo-progress-track"><div class="keo-progress-fill" id="keo-drawer-progress-fill" style="width:' + corePct + '%;"></div></div>' +
+            '</div></div>' +
             '<button type="button" class="keo-close-btn" id="keo-close-drawer" aria-label="Tutup">&times;</button>' +
             '</div>' +
             '<div class="keo-drawer-body" id="keo-drawer-body">' + buildChecklistBodyHtml(state.data) + '</div>';
 
-        document.body.appendChild(pill);
+        if (pill) {
+            document.body.appendChild(pill);
+        }
         document.body.appendChild(backdrop);
         document.body.appendChild(drawer);
 
@@ -722,7 +756,9 @@
                 openBtn.addEventListener('click', function () { setOpen(true); });
             }
         }
-        pill.addEventListener('click', function () { setOpen(!state.drawerOpen); });
+        if (pill) {
+            pill.addEventListener('click', function () { setOpen(!state.drawerOpen); });
+        }
         backdrop.addEventListener('click', function () { setOpen(false); });
         var closeBtn = drawer.querySelector('#keo-close-drawer');
         if (closeBtn) {

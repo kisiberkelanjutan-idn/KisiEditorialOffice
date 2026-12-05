@@ -77,75 +77,67 @@
         return 0;
     }
 
-    function detectStageFromDom() {
+    function detectStageAndRoundFromDom() {
         var search = window.location.search || '';
+        var detectedStage = 0;
+        var detectedRound = 0;
+
+        // 1. OJS 3.5 canonical URL parameter: workflowMenuKey=workflow_<stageId>[_<reviewRoundId>]
+        var mMenu = search.match(/[?&]workflowMenuKey=workflow_(\d+)(?:_(\d+))?/);
+        if (mMenu) {
+            detectedStage = Number(mMenu[1]);
+            if (mMenu[2]) {
+                detectedRound = Number(mMenu[2]);
+            }
+            return { stageId: detectedStage, reviewRoundId: detectedRound };
+        }
+
+        // 2. Explicit query parameters
         var mStage = search.match(/[?&]stageId=(\d+)/);
         if (mStage) {
-            return Number(mStage[1]);
+            detectedStage = Number(mStage[1]);
         }
-
-        // Inspect active workflow stage tabs/pills in OJS 3.5 Vue UI
-        var activeSelectors = [
-            '[data-stage-id][aria-selected="true"]',
-            '[data-stage-id][aria-current="page"]',
-            '[role="tab"][aria-selected="true"]',
-            '.pkpSteps__step--active',
-            '.pkpWorkflow__stage--active',
-            'button[aria-pressed="true"]'
-        ];
-        for (var i = 0; i < activeSelectors.length; i++) {
-            var nodes = document.querySelectorAll(activeSelectors[i]);
-            for (var j = 0; j < nodes.length; j++) {
-                var n = nodes[j];
-                var attrStage = n.getAttribute('data-stage-id');
-                if (attrStage && /^\d+$/.test(attrStage)) {
-                    return Number(attrStage);
-                }
-                var txt = (n.textContent || '').trim().toLowerCase();
-                if (!txt) {
-                    continue;
-                }
-                if (/\b(copyediting|production|penyuntingan|produksi)\b/.test(txt)) {
-                    return 4;
-                }
-                if (/\b(review|peer review|penilaian|tinjauan)\b/.test(txt)) {
-                    return STAGE_REV;
-                }
-                if (/\b(submission|pengajuan)\b/.test(txt)) {
-                    return STAGE_SUB;
-                }
-            }
-        }
-
-        // Heuristic fallback when OJS 3.5 opens a workflow modal directly on Review or Submission
-        var modal = document.querySelector('[role="dialog"], .pkpWorkflow, #workflow');
-        if (modal) {
-            var htmlTxt = modal.textContent || '';
-            if (/\b(Add Reviewer|Tambah Reviewer|Request Revisions|Minta Revisi|Accept Submission|Terima Naskah)\b/i.test(htmlTxt)) {
-                return STAGE_REV;
-            }
-            if (/\b(Send for Review|Kirim ke Review|Accept and Skip Review|Decline Submission)\b/i.test(htmlTxt)) {
-                return STAGE_SUB;
-            }
-        }
-
-        return 0;
-    }
-
-    function detectRoundFromDom() {
-        var search = window.location.search || '';
         var mRnd = search.match(/[?&]reviewRoundId=(\d+)/);
         if (mRnd) {
-            return Number(mRnd[1]);
+            detectedRound = Number(mRnd[1]);
         }
-        var el = document.querySelector('[data-review-round-id][aria-selected="true"], [data-round-id][aria-selected="true"]');
-        if (el) {
-            var val = el.getAttribute('data-review-round-id') || el.getAttribute('data-round-id');
-            if (val && /^\d+$/.test(val)) {
-                return Number(val);
+        if (detectedStage > 0) {
+            return { stageId: detectedStage, reviewRoundId: detectedRound };
+        }
+
+        // 3. OJS 3.5 Workflow Modal heading ("Workflow: Submission" / "Workflow: Review (Round 1)")
+        var dialogHeadings = document.querySelectorAll('[role="dialog"] h1, [role="dialog"] h2, .pkpWorkflow h1, .pkpWorkflow h2');
+        for (var h = 0; h < dialogHeadings.length; h++) {
+            var hTxt = (dialogHeadings[h].textContent || '').trim().toLowerCase();
+            if (/workflow\s*:/.test(hTxt)) {
+                if (/\b(copyediting|production|penyuntingan|produksi)\b/.test(hTxt)) {
+                    return { stageId: 4, reviewRoundId: 0 };
+                }
+                if (/\b(review|penilaian|penelaahan)\b/.test(hTxt)) {
+                    return { stageId: STAGE_REV, reviewRoundId: detectedRound };
+                }
+                if (/\b(submission|pengajuan)\b/.test(hTxt)) {
+                    return { stageId: STAGE_SUB, reviewRoundId: 0 };
+                }
             }
         }
-        return 0;
+
+        // 4. OJS 3.5 PrimeVue workflow action buttons ([data-cy="workflow-action-items"])
+        var actionBox = document.querySelector('[data-cy="workflow-action-items"]');
+        if (actionBox) {
+            var actTxt = (actionBox.textContent || '').trim();
+            if (/\b(Request Revisions|Accept Submission|Create New Review Round|Minta Revisi|Terima Naskah)\b/i.test(actTxt)) {
+                return { stageId: STAGE_REV, reviewRoundId: detectedRound };
+            }
+            if (/\b(Send for Review|Accept and Skip Review|Kirim untuk Review|Kirim ke Review)\b/i.test(actTxt)) {
+                return { stageId: STAGE_SUB, reviewRoundId: 0 };
+            }
+            if (/\b(Send to Production|Schedule for Publication)\b/i.test(actTxt)) {
+                return { stageId: 4, reviewRoundId: 0 };
+            }
+        }
+
+        return { stageId: 0, reviewRoundId: detectedRound };
     }
 
     function detectOjsContext() {
@@ -158,29 +150,28 @@
             var subId = Number(mDec[1]);
             var mCode = search.match(/[?&]decision=(\d+)/);
             var decCode = mCode ? Number(mCode[1]) : null;
-            var stage = detectStageFromDom() || inferStageFromDecision(decCode);
-            var rnd = detectRoundFromDom();
+            var domInfo = detectStageAndRoundFromDom();
+            var stage = domInfo.stageId || inferStageFromDecision(decCode);
             return {
                 submissionId: subId,
                 stageId: stage,
-                reviewRoundId: rnd,
+                reviewRoundId: domInfo.reviewRoundId,
                 decisionType: decCode,
                 isDecisionPage: true
             };
         }
 
-        // 2. Editorial dashboard modal (?workflowSubmissionId=123) or /workflow/access/123
+        // 2. Editorial dashboard modal (?workflowSubmissionId=110) or /workflow/access/110
         var mWfSearch = search.match(/[?&](?:workflowSubmissionId|submissionId)=(\d+)/);
         var mWfPath = path.match(/\/workflow\/(?:index|access)\/(\d+)/);
         var wfSubId = mWfSearch ? Number(mWfSearch[1]) : (mWfPath ? Number(mWfPath[1]) : 0);
 
         if (wfSubId > 0) {
-            var wfStage = detectStageFromDom();
-            var wfRound = detectRoundFromDom();
+            var wfDom = detectStageAndRoundFromDom();
             return {
                 submissionId: wfSubId,
-                stageId: wfStage,
-                reviewRoundId: wfRound,
+                stageId: wfDom.stageId,
+                reviewRoundId: wfDom.reviewRoundId,
                 decisionType: null,
                 isDecisionPage: false
             };
@@ -196,13 +187,15 @@
     }
 
     function buildUrl(op, params) {
-        var base = String(cfg.apiBaseUrl).replace(/\/+$/, '');
+        var base = (cfg.endpoints && cfg.endpoints[op])
+            ? String(cfg.endpoints[op])
+            : (String(cfg.apiBaseUrl).replace(/\/+$/, '') + '/' + op);
         var sep = base.indexOf('?') === -1 ? '?' : '&';
         var qs = Object.keys(params || {})
             .filter(function (k) { return params[k] !== null && params[k] !== undefined && params[k] !== ''; })
             .map(function (k) { return encodeURIComponent(k) + '=' + encodeURIComponent(String(params[k])); })
             .join('&');
-        return base + '/' + op + (qs ? (sep + qs) : '');
+        return base + (qs ? (sep + qs) : '');
     }
 
     function isStageActiveInSettings(stageId) {
@@ -228,6 +221,9 @@
             .then(function (data) {
                 if (!data || !data.ok) {
                     return;
+                }
+                if (data.stage_id) {
+                    state.stageId = Number(data.stage_id);
                 }
                 state.data = data;
                 state.reviewRoundId = Number(data.review_round_id || ctx.reviewRoundId || 0);
@@ -588,10 +584,14 @@
         if (pillBadge) {
             pillBadge.textContent = Number(r.total_checked || 0) + '/' + Number(r.total_items || 0);
         }
+        var boxBadge = document.getElementById('keo-action-box-badge');
+        if (boxBadge) {
+            boxBadge.textContent = 'Core ' + Number(r.core_checked || 0) + '/' + Number(r.core_total || 0) + ' · Total ' + Number(r.total_checked || 0) + '/' + Number(r.total_items || 0);
+        }
     }
 
     function removeExistingUi() {
-        ['keo-pill-trigger', 'keo-drawer-backdrop', 'keo-drawer', 'keo-inline-card'].forEach(function (id) {
+        ['keo-pill-trigger', 'keo-drawer-backdrop', 'keo-drawer', 'keo-inline-card', 'keo-action-box'].forEach(function (id) {
             var el = document.getElementById(id);
             if (el && el.parentNode) {
                 el.parentNode.removeChild(el);
@@ -655,6 +655,24 @@
 
     function renderWorkflowDrawerUi(stageLabel) {
         var r = state.data.readiness || {};
+
+        // 1. Docked card right inside OJS 3.5 Workflow Decision Panel ([data-cy="workflow-action-items"])
+        var actionContainer = document.querySelector('[data-cy="workflow-action-items"]');
+        var actionBox = null;
+        if (actionContainer) {
+            actionBox = document.createElement('div');
+            actionBox.id = 'keo-action-box';
+            actionBox.className = 'keo-action-box';
+            actionBox.innerHTML = '<div class="keo-action-box-title">' +
+                '<span>📋 Ceklist Keputusan</span>' +
+                '<span id="keo-action-box-badge" class="keo-badge keo-badge-core">Core ' + Number(r.core_checked || 0) + '/' + Number(r.core_total || 0) + ' · Total ' + Number(r.total_checked || 0) + '/' + Number(r.total_items || 0) + '</span>' +
+                '</div>' +
+                '<div class="keo-action-box-sub">Panduan ' + escapeHtml(stageLabel) + ' sebelum memilih keputusan di bawah.</div>' +
+                '<button type="button" class="keo-action-open-btn" id="keo-action-open-btn">Buka Ceklist Keputusan</button>';
+            actionContainer.insertBefore(actionBox, actionContainer.firstChild);
+        }
+
+        // 2. Floating quick-access pill
         var pill = document.createElement('button');
         pill.type = 'button';
         pill.id = 'keo-pill-trigger';
@@ -687,6 +705,12 @@
             drawer.classList.toggle('keo-open', open);
         }
 
+        if (actionBox) {
+            var openBtn = actionBox.querySelector('#keo-action-open-btn');
+            if (openBtn) {
+                openBtn.addEventListener('click', function () { setOpen(true); });
+            }
+        }
         pill.addEventListener('click', function () { setOpen(!state.drawerOpen); });
         backdrop.addEventListener('click', function () { setOpen(false); });
         var closeBtn = drawer.querySelector('#keo-close-drawer');
@@ -810,7 +834,7 @@
 
     function syncContextAndLoad() {
         var ctx = detectOjsContext();
-        if (!ctx.submissionId || !isStageActiveInSettings(ctx.stageId)) {
+        if (!ctx.submissionId) {
             if (state.contextKey !== '') {
                 state.contextKey = '';
                 state.submissionId = 0;
@@ -819,6 +843,23 @@
                 removeExistingUi();
             }
             return;
+        }
+
+        // If stageId was explicitly detected as Copyediting/Production (4 or 5), hide checklist cleanly.
+        if (ctx.stageId > 0 && !isStageActiveInSettings(ctx.stageId)) {
+            if (state.contextKey !== '') {
+                state.contextKey = '';
+                state.submissionId = 0;
+                state.stageId = 0;
+                state.data = null;
+                removeExistingUi();
+            }
+            return;
+        }
+
+        // Ensure actionBox is re-attached if Vue re-rendered [data-cy="workflow-action-items"]
+        if (!ctx.isDecisionPage && state.data && state.data.stage_enabled && !document.getElementById('keo-action-box') && document.querySelector('[data-cy="workflow-action-items"]')) {
+            renderUi();
         }
 
         var nextKey = [ctx.submissionId, ctx.stageId, ctx.reviewRoundId, ctx.decisionType || '', ctx.isDecisionPage ? 1 : 0].join(':');

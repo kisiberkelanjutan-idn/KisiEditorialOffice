@@ -69,8 +69,23 @@ class KisiEditorialOfficeHandler extends Handler
             return;
         }
 
+        if ($stageId <= 0) {
+            $sub = \APP\facades\Repo::submission()->get($submissionId);
+            if ($sub && (int) $sub->getData('contextId') === (int) $context->getId()) {
+                $stageId = (int) $sub->getData('stageId');
+            }
+        }
+
         if (!in_array($stageId, [ChecklistPresetProvider::STAGE_SUBMISSION, ChecklistPresetProvider::STAGE_REVIEW], true)) {
-            $this->jsonError('Ceklist keputusan hanya aktif untuk tahap Submission (1) atau Review (3).', 400);
+            $this->sendJson([
+                'ok' => true,
+                'submission_id' => $submissionId,
+                'stage_id' => $stageId,
+                'stage_enabled' => false,
+                'items' => [],
+                'checked' => [],
+                'readiness' => [],
+            ]);
             return;
         }
 

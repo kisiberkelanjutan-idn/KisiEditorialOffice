@@ -2,7 +2,7 @@
     position: fixed;
     bottom: 74px;
     right: 24px;
-    z-index: 99990;
+    z-index: 100020;
     display: inline-flex;
     align-items: center;
     gap: 8px;
@@ -17,6 +17,53 @@
     cursor: pointer;
     box-shadow: 0 6px 20px rgba(15, 118, 110, 0.35);
     transition: transform 0.15s ease, box-shadow 0.15s ease;
+}
+
+.keo-action-box {
+    width: 100%;
+    box-sizing: border-box;
+    background: #f0fdfa;
+    border: 1.5px solid #0d9488;
+    border-radius: 8px;
+    padding: 10px 12px;
+    margin-bottom: 6px;
+    font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    color: #0f172a;
+}
+
+.keo-action-box-title {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+    font-size: 12.5px;
+    font-weight: 700;
+    color: #134e4a;
+    margin-bottom: 4px;
+}
+
+.keo-action-box-sub {
+    font-size: 11.5px;
+    color: #475569;
+    margin-bottom: 8px;
+    line-height: 1.4;
+}
+
+.keo-action-open-btn {
+    width: 100%;
+    background: #0f766e;
+    color: #ffffff;
+    border: none;
+    border-radius: 6px;
+    padding: 7px 10px;
+    font-size: 12.5px;
+    font-weight: 600;
+    cursor: pointer;
+    text-align: center;
+}
+
+.keo-action-open-btn:hover {
+    background: #0d9488;
 }
 
 .keo-pill-trigger:hover {

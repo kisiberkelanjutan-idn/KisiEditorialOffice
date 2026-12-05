@@ -38,7 +38,7 @@ class KisiEditorialOfficePlugin extends GenericPlugin
     public const MODE_HARD_GATE = 'hard_gate';
 
     private bool $schemaChecked = false;
-    private bool $assetsInjected = false;
+    private bool $assetsRegistered = false;
 
     public function register($category, $path, $mainContextId = null): bool
     {
@@ -50,6 +50,7 @@ class KisiEditorialOfficePlugin extends GenericPlugin
         if ($this->getEnabled($mainContextId)) {
             $this->ensureDatabaseSchema();
             Hook::add('LoadHandler', [$this, 'loadPageHandler']);
+            Hook::add('TemplateManager::setupBackendPage', [$this, 'onSetupBackendPage']);
             Hook::add('TemplateManager::display', [$this, 'injectChecklistAssets']);
             Hook::add('Decision::add', [$this, 'onDecisionAdded']);
         }
@@ -168,10 +169,10 @@ class KisiEditorialOfficePlugin extends GenericPlugin
         return false;
     }
 
-    public function loadPageHandler(string $hookName, array $args): int
+    public function loadPageHandler(string $hookName, array $args)
     {
         $page = (string) ($args[0] ?? '');
-        if ($page !== 'kisiEditorialOffice') {
+        if (strcasecmp($page, 'kisiEditorialOffice') !== 0) {
             return Hook::CONTINUE;
         }
 
@@ -179,70 +180,80 @@ class KisiEditorialOfficePlugin extends GenericPlugin
         return Hook::ABORT;
     }
 
-    public function injectChecklistAssets(string $hookName, array $args): int
+    public function onSetupBackendPage(string $hookName, array $args)
     {
-        if ($this->assetsInjected) {
-            return Hook::CONTINUE;
-        }
+        $request = Application::get()->getRequest();
+        $templateMgr = $request ? TemplateManager::getManager($request) : null;
+        $this->registerBackendAssets($templateMgr, $request);
+        return Hook::CONTINUE;
+    }
 
+    public function injectChecklistAssets(string $hookName, array $args)
+    {
         $templateMgr = $args[0] ?? null;
-        if (!$templateMgr) {
-            return Hook::CONTINUE;
+        $request = Application::get()->getRequest();
+        $this->registerBackendAssets($templateMgr, $request);
+        return Hook::CONTINUE;
+    }
+
+    private function registerBackendAssets($templateMgr, $request): void
+    {
+        if ($this->assetsRegistered || !$templateMgr || !$request) {
+            return;
         }
 
         try {
-            $request = Application::get()->getRequest();
-            $context = $request ? $request->getContext() : null;
-            if (!$request || !$context) {
-                return Hook::CONTINUE;
+            $context = $request->getContext();
+            if (!$context) {
+                return;
             }
 
             $contextId = (int) $context->getId();
             if (!$this->getEnabled($contextId)) {
-                return Hook::CONTINUE;
+                return;
             }
 
             // Strictly visible to editorial roles only (never exposed to Author or Reviewer accounts)
             if (!$this->userHasEditorialRole($request, $contextId)) {
-                return Hook::CONTINUE;
+                return;
             }
 
             $router = $request->getRouter();
             if (!$router || !method_exists($router, 'getRequestedPage')) {
-                return Hook::CONTINUE;
+                return;
             }
 
-            $page = (string) $router->getRequestedPage($request);
+            $page = strtolower((string) $router->getRequestedPage($request));
             if (!in_array($page, ['dashboard', 'dashboards', 'workflow', 'submissions', 'decision'], true)) {
-                return Hook::CONTINUE;
+                return;
             }
 
             $settings = $this->getEffectiveSettings($contextId);
             if (empty($settings['enableSubmissionStage']) && empty($settings['enableReviewStage'])) {
-                return Hook::CONTINUE;
+                return;
             }
 
             $dispatcher = $request->getDispatcher();
             if (!$dispatcher) {
-                return Hook::CONTINUE;
+                return;
             }
 
-            $apiBaseUrl = $dispatcher->url(
-                $request,
-                PKPApplication::ROUTE_PAGE,
-                $context->getPath(),
-                'kisiEditorialOffice'
-            );
+            $endpoints = [
+                'getState' => $dispatcher->url($request, PKPApplication::ROUTE_PAGE, $context->getPath(), 'kisiEditorialOffice', 'getState'),
+                'saveState' => $dispatcher->url($request, PKPApplication::ROUTE_PAGE, $context->getPath(), 'kisiEditorialOffice', 'saveState'),
+                'validateBeforeDecision' => $dispatcher->url($request, PKPApplication::ROUTE_PAGE, $context->getPath(), 'kisiEditorialOffice', 'validateBeforeDecision'),
+            ];
 
             $basePluginUrl = rtrim((string) $request->getBaseUrl(), '/') . '/' . ltrim((string) $this->getPluginPath(), '/');
-            $cssVer = $this->assetVersion('styles/editorial-checklist.css');
-            $jsVer = $this->assetVersion('js/editorial-checklist.js');
+            $cssUrl = $basePluginUrl . '/styles/editorial-checklist.css?v=' . $this->assetVersion('styles/editorial-checklist.css');
+            $jsUrl = $basePluginUrl . '/js/editorial-checklist.js?v=' . $this->assetVersion('js/editorial-checklist.js');
 
             $session = method_exists($request, 'getSession') ? $request->getSession() : null;
             $csrfToken = ($session && method_exists($session, 'token')) ? (string) $session->token() : '';
 
             $config = [
-                'apiBaseUrl' => $apiBaseUrl,
+                'apiBaseUrl' => $dispatcher->url($request, PKPApplication::ROUTE_PAGE, $context->getPath(), 'kisiEditorialOffice'),
+                'endpoints' => $endpoints,
                 'csrfToken' => $csrfToken,
                 'page' => $page,
                 'contextPath' => (string) $context->getPath(),
@@ -257,27 +268,32 @@ class KisiEditorialOfficePlugin extends GenericPlugin
 
             $configJson = json_encode($config, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
             if (!is_string($configJson)) {
-                return Hook::CONTINUE;
+                return;
             }
 
-            $cssHref = htmlspecialchars($basePluginUrl . '/styles/editorial-checklist.css?v=' . $cssVer, ENT_QUOTES, 'UTF-8');
-            $jsSrc = htmlspecialchars($basePluginUrl . '/js/editorial-checklist.js?v=' . $jsVer, ENT_QUOTES, 'UTF-8');
+            if (method_exists($templateMgr, 'addStyleSheet')) {
+                $templateMgr->addStyleSheet('kisiEditorialOfficeStyles', $cssUrl, ['contexts' => 'backend']);
+            }
+            if (method_exists($templateMgr, 'addJavaScript')) {
+                $templateMgr->addJavaScript(
+                    'kisiEditorialOfficeConfig',
+                    'window.KisiEditorialOfficeConfig = ' . $configJson . ';',
+                    ['inline' => true, 'contexts' => 'backend', 'priority' => 90]
+                );
+                $templateMgr->addJavaScript(
+                    'kisiEditorialOfficeScript',
+                    $jsUrl,
+                    ['contexts' => 'backend', 'priority' => 100]
+                );
+            }
 
-            $headHtml = '<link rel="stylesheet" href="' . $cssHref . '" type="text/css" />' . "\n"
-                . '<script>window.KisiEditorialOfficeConfig = ' . $configJson . ';</script>' . "\n"
-                . '<script src="' . $jsSrc . '" defer></script>';
-
-            $existingHead = (string) $templateMgr->getTemplateVars('additionalHeadData');
-            $templateMgr->assign('additionalHeadData', $existingHead . "\n" . $headHtml);
-            $this->assetsInjected = true;
+            $this->assetsRegistered = true;
         } catch (\Throwable $e) {
             error_log('[kisiEditorialOffice] Failed injecting checklist assets: ' . $e->getMessage());
         }
-
-        return Hook::CONTINUE;
     }
 
-    public function onDecisionAdded(string $hookName, array $args): int
+    public function onDecisionAdded(string $hookName, array $args)
     {
         try {
             $decision = $args[0] ?? null;

@@ -1,0 +1,52 @@
+#!/bin/sh
+# Pre-commit validation hook for KisiEditorialOffice (OJS 3.5)
+
+set -e
+
+STAGED=$(git diff --cached --name-only --diff-filter=ACM)
+if [ -z "$STAGED" ]; then
+    exit 0
+fi
+
+for f in $STAGED; do
+    case "$f" in
+        *desktop.ini*|*Thumbs.db*|*.DS_Store|.env|.env.*|*.pem|*.key|*id_rsa*)
+            echo "[pre-commit] ERROR: Forbidden OS or secret file staged: $f"
+            exit 1
+            ;;
+    esac
+done
+
+for f in $STAGED; do
+    if [ ! -f "$f" ]; then
+        continue
+    fi
+    case "$f" in
+        *.php|*.tpl|*.yml|*.yaml|*.sh|*.xml|*.po|*.json|.htaccess|SHA256SUMS)
+            if head -c 3 "$f" | grep -q "$(printf '\xef\xbb\xbf')"; then
+                echo "[pre-commit] ERROR: UTF-8 BOM detected in $f"
+                exit 1
+            fi
+            ;;
+    esac
+
+    case "$f" in
+        .cpanel.yml|SHA256SUMS|.htaccess|*/.htaccess|.githooks/*|*.sh)
+            if grep -q "$(printf '\r')" "$f"; then
+                echo "[pre-commit] ERROR: CRLF line endings detected in $f (must be LF)"
+                exit 1
+            fi
+            ;;
+    esac
+
+    case "$f" in
+        *.php)
+            if command -v php >/dev/null 2>&1; then
+                php -l "$f" >/dev/null
+            fi
+            ;;
+    esac
+done
+
+echo "[pre-commit] All checks passed."
+exit 0

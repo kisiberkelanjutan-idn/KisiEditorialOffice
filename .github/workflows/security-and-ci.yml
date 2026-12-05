@@ -1,0 +1,121 @@
+name: Security Audit & Unit Tests (KisiEditorialOffice OJS 3.5)
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  security-and-test:
+    name: PHP Lint, Tests & Security Gate (${{ matrix.php }})
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        php: [ '8.2', '8.3' ]
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup PHP ${{ matrix.php }}
+        uses: shivammathur/setup-php@v2
+        with:
+          php-version: ${{ matrix.php }}
+          extensions: dom, xml, mbstring, json
+          coverage: none
+
+      - name: Verify no secret or environment files are tracked
+        run: |
+          if git ls-files | grep -E '(^|/)\.env($|\.)|id_rsa|\.pem$|\.key$|desktop\.ini'; then
+            echo "::error::Secret, env, or forbidden OS file is tracked in Git!"
+            exit 1
+          fi
+
+      - name: Verify pure LF line endings and zero UTF-8 BOM
+        run: |
+          for f in .cpanel.yml SHA256SUMS .htaccess scripts/verify-deploy.sh .githooks/pre-commit; do
+            if grep -Pq '\r' "$f"; then
+              echo "::error::CRLF detected in $f"
+              exit 1
+            fi
+            if head -c 3 "$f" | grep -Pq '^\xEF\xBB\xBF'; then
+              echo "::error::UTF-8 BOM detected in $f"
+              exit 1
+            fi
+          done
+
+      - name: Validate PHP syntax (php -l)
+        run: |
+          find . -path './.git' -prune -o -name '*.php' -print0 | xargs -0 -n1 php -l
+
+      - name: Validate XML plugin descriptor
+        run: |
+          php -r '
+            $xml = file_get_contents("version.xml");
+            $xml = preg_replace("/<!DOCTYPE[^>]+>/", "", $xml);
+            libxml_use_internal_errors(true);
+            if (simplexml_load_string($xml) === false) {
+                fwrite(STDERR, "Invalid version.xml\n");
+                exit(1);
+            }
+            echo "version.xml valid\n";
+          '
+
+      - name: Run KisiEditorialOffice unit tests
+        run: php tests/run-tests.php
+
+      - name: Run Anti-Webshell, Whitelist, .htaccess & SHA-256 Gatekeeper
+        run: /bin/sh ./scripts/verify-deploy.sh
+
+  deploy-cpanel-webhook:
+    name: Trigger cPanel Git Pull & Deploy (Optional when Webhook configured)
+    needs: security-and-test
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.ENABLE_CPANEL_WEBHOOK == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Trigger cPanel Git Version Control Deploy Webhook
+        env:
+          WEBHOOK_URL: ${{ secrets.CPANEL_DEPLOY_WEBHOOK }}
+          WEBHOOK_AUTH: ${{ secrets.CPANEL_WEBHOOK_AUTH }}
+        run: |
+          if [ -z "$WEBHOOK_URL" ]; then
+            echo "::error::CPANEL_DEPLOY_WEBHOOK secret is empty!"
+            exit 1
+          fi
+          if [ -n "$WEBHOOK_AUTH" ]; then
+            curl -fsSL -X POST -H "Authorization: $WEBHOOK_AUTH" "$WEBHOOK_URL"
+          else
+            curl -fsSL -X POST "$WEBHOOK_URL"
+          fi
+
+  deploy-ftp:
+    name: Auto-Deploy via FTP (Optional when FTP Secrets configured)
+    needs: security-and-test
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.ENABLE_FTP_DEPLOY == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Sync KisiEditorialOffice files to OJS server via FTP
+        uses: SamKirkland/FTP-Deploy-Action@v4.3.5
+        with:
+          server: ${{ secrets.FTP_SERVER }}
+          username: ${{ secrets.FTP_USERNAME }}
+          password: ${{ secrets.FTP_PASSWORD }}
+          server-dir: ${{ secrets.FTP_REMOTE_DIR }}
+          exclude: |
+            **/.git*
+            **/.github/**
+            **/.githooks/**
+            **/.cpanel.yml
+            **/scripts/**
+            **/tests/**
+            **/SHA256SUMS
+            **/desktop.ini
+            **/.env*

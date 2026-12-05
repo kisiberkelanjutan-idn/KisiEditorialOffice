@@ -1,0 +1,13 @@
+desktop.ini
+Thumbs.db
+.DS_Store
+*.log
+*.tmp
+*.swp
+*.bak
+.env
+.env.*
+.vscode/
+.idea/
+vendor/
+node_modules/

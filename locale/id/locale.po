@@ -11,7 +11,7 @@ msgstr ""
 "Content-Transfer-Encoding: 8bit\n"
 
 msgid "plugins.generic.kisiEditorialOffice.displayName"
-msgstr "Kisi Editorial Office — Ceklist Keputusan"
+msgstr "Kisi Editorial Office — Daftar Ceklist Kelengkapan"
 
 msgid "plugins.generic.kisiEditorialOffice.description"
 msgstr "Menampilkan ceklist panduan keputusan editorial (berbasis ICMJE, COPE, WHO, EQUATOR & MEDLINE dengan pendekatan pembinaan Soft Guidance) pada tahap Submission dan Review khusus bagi editor."

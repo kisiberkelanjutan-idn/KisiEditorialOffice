@@ -32,21 +32,31 @@ $allDefaults = ChecklistPresetProvider::getDefaultItems([
     'maxSimilarityPercent' => 20,
     'minCompletedReviewers' => 2,
 ]);
-assertTrue(count($allDefaults) >= 12, 'Default presets include Submission and Review items');
+assertTrue(count($allDefaults) === 12, 'Default presets include 4 Submission Core and 8 Review Core+Recommended items');
 
 $subItems = ChecklistPresetProvider::getItemsForStage(ChecklistPresetProvider::STAGE_SUBMISSION);
 $revItems = ChecklistPresetProvider::getItemsForStage(ChecklistPresetProvider::STAGE_REVIEW);
-assertTrue(count($subItems) >= 6, 'Submission stage has Core and Recommended items');
-assertTrue(count($revItems) >= 5, 'Review stage has Core and Recommended items');
+assertTrue(count($subItems) === 4, 'Submission stage contains 4 Core items cleanly without double-blind or SDGs checks');
+assertTrue(count($revItems) === 8, 'Review stage has 4 Core and 4 Gold Standard Recommended items');
+
+$subKeys = array_column($subItems, 'key');
+$revKeys = array_column($revItems, 'key');
+assertTrue(
+    !in_array('sub_blind', $subKeys, true)
+        && !in_array('sub_sdgs', $subKeys, true)
+        && !in_array('sub_blind', $revKeys, true)
+        && !in_array('sub_sdgs', $revKeys, true),
+    'Double-blind anonymity and English abstract / SDGs items are removed from default checklist presets'
+);
 
 $subTiers = array_column($subItems, 'tier');
 $revTiers = array_column($revItems, 'tier');
 assertTrue(
     in_array(ChecklistPresetProvider::TIER_CORE, $subTiers, true)
-        && in_array(ChecklistPresetProvider::TIER_RECOMMENDED, $subTiers, true)
+        && !in_array(ChecklistPresetProvider::TIER_RECOMMENDED, $subTiers, true)
         && in_array(ChecklistPresetProvider::TIER_CORE, $revTiers, true)
         && in_array(ChecklistPresetProvider::TIER_RECOMMENDED, $revTiers, true),
-    'Both Submission and Review stages separate Core and Recommended (Gold Standard) tiers'
+    'Submission stage keeps Core items only while Review stage includes Core and Gold Standard Recommended tiers'
 );
 
 // 2. Soft Guidance vs Hard Gate readiness evaluation

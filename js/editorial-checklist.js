@@ -329,9 +329,7 @@
         var coreItems = items.filter(function (it) { return it.tier !== 'recommended'; });
         var recItems = items.filter(function (it) { return it.tier === 'recommended'; });
 
-        var modeLabel = (data.enforcement_mode === 'hard_gate')
-            ? 'Hard Gate (Wajib Core)'
-            : 'Soft Guidance (Panduan Pembinaan)';
+        var isHardGate = (data.enforcement_mode === 'hard_gate');
 
         var readyBadgeClass = (readiness.missing_core && readiness.missing_core.length === 0)
             ? 'keo-badge keo-badge-ok'
@@ -345,18 +343,23 @@
 
         html += '<div class="keo-status-strip">';
         html += '<div class="keo-status-strip-row">';
-        html += '<div><strong>Progres Core:</strong> <span id="keo-core-counter" class="' + readyBadgeClass + '">' +
-            coreChecked + '/' + coreTotal + ' (' + corePct + '%)</span> ' +
-            '&middot; <strong>Gold Standard:</strong> <span id="keo-rec-counter" class="keo-badge keo-badge-rec">' +
-            Number(readiness.recommended_checked || 0) + '/' + Number(readiness.recommended_total || 0) + '</span></div>';
-        html += '<div class="keo-badge keo-badge-std">' + escapeHtml(modeLabel) + '</div>';
+        html += '<div><strong>CORE:</strong> <span id="keo-core-counter" class="' + readyBadgeClass + '">' +
+            coreChecked + '/' + coreTotal + ' (' + corePct + '%)</span>';
+        if (recItems.length > 0) {
+            html += ' &middot; <strong>GOLD STANDARD:</strong> <span id="keo-rec-counter" class="keo-badge keo-badge-rec">' +
+                Number(readiness.recommended_checked || 0) + '/' + Number(readiness.recommended_total || 0) + '</span>';
+        }
+        html += '</div>';
+        if (isHardGate) {
+            html += '<div class="keo-badge keo-badge-std">Hard Gate (Wajib CORE)</div>';
+        }
         html += '</div>';
         html += '<div class="keo-progress-track keo-progress-track-light"><div class="keo-progress-fill" id="keo-strip-progress-fill" style="width:' + corePct + '%;"></div></div>';
         html += '</div>';
 
         // Auto-check signals & category template guidance
         html += '<div class="keo-autocheck-box">';
-        html += '<div class="keo-autocheck-title">🔎 Indikator Otomatis OJS (' + escapeHtml(auto.article_category || 'Artikel') + ')</div>';
+        html += '<div class="keo-autocheck-title">🔎 Indikator ' + escapeHtml(auto.article_category || 'Artikel') + '</div>';
         if (auto.category_template_hint) {
             html += '<div class="keo-hint-banner">' + escapeHtml(auto.category_template_hint) + '</div>';
         }
@@ -374,7 +377,9 @@
             if (groupItems.length === 0) {
                 return '';
             }
-            var out = '<div class="keo-tier-heading"><span>' + escapeHtml(headingTitle) + '</span><span class="keo-badge ' + tierBadgeClass + '">' + escapeHtml(tierLabel) + '</span></div>';
+            var out = '<div class="keo-tier-heading"><span>' + escapeHtml(headingTitle) + '</span>' +
+                (tierLabel ? ('<span class="keo-badge ' + tierBadgeClass + '">' + escapeHtml(tierLabel) + '</span>') : '') +
+                '</div>';
             groupItems.forEach(function (it) {
                 var key = String(it.key || '');
                 var entry = checkedMap[key] || {};
@@ -385,9 +390,6 @@
                 out += '<input type="checkbox" id="keo-chk-' + escapeHtml(key) + '" data-keo-chk="' + escapeHtml(key) + '"' + (isChecked ? ' checked' : '') + ' />';
                 out += '<div class="keo-item-content">';
                 out += '<label class="keo-item-title" for="keo-chk-' + escapeHtml(key) + '">' + escapeHtml(it.title || '') + '</label>';
-                if (it.standard) {
-                    out += ' <span class="keo-badge keo-badge-std">' + escapeHtml(it.standard) + '</span>';
-                }
                 if (it.description) {
                     out += '<div class="keo-item-desc">' + escapeHtml(it.description) + '</div>';
                 }
@@ -405,8 +407,8 @@
             return out;
         }
 
-        html += renderGroup(coreItems, 'Butir Core (Dasar Jurnal)', 'keo-badge-core', 'Core');
-        html += renderGroup(recItems, 'Butir Gold Standard (Pembinaan Bertahap)', 'keo-badge-rec', 'Recommended');
+        html += renderGroup(coreItems, 'CORE', '', '');
+        html += renderGroup(recItems, 'GOLD STANDARD', '', '');
 
         html += '<div class="keo-summary-box">';
         html += '<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:6px;flex-wrap:wrap;">';
@@ -418,7 +420,7 @@
 
         var history = Array.isArray(data.history) ? data.history : [];
         if (history.length > 0) {
-            html += '<div style="margin-top:10px;font-size:11.5px;color:#475569;"><strong>Riwayat Ceklist Keputusan Sebelumnya:</strong> ' + history.length + ' catatan audit tersimpan.</div>';
+            html += '<div style="margin-top:10px;font-size:11.5px;color:#475569;"><strong>Riwayat Daftar Ceklist Kelengkapan Sebelumnya:</strong> ' + history.length + ' catatan audit tersimpan.</div>';
         }
 
         return html;
@@ -593,7 +595,7 @@
         }
         var drawerPct = document.getElementById('keo-drawer-progress-label');
         if (drawerPct) {
-            drawerPct.textContent = coreChecked + '/' + coreTotal + ' Item Core Terpenuhi (' + corePct + '%)';
+            drawerPct.textContent = coreChecked + '/' + coreTotal + ' CORE Terpenuhi (' + corePct + '%)';
         }
         ['keo-drawer-progress-fill', 'keo-strip-progress-fill', 'keo-action-progress-fill'].forEach(function (fillId) {
             var fillEl = document.getElementById(fillId);
@@ -607,7 +609,7 @@
         }
         var boxBadge = document.getElementById('keo-action-box-badge');
         if (boxBadge) {
-            boxBadge.textContent = 'Core ' + coreChecked + '/' + coreTotal + ' (' + corePct + '%)';
+            boxBadge.textContent = 'CORE ' + coreChecked + '/' + coreTotal + ' (' + corePct + '%)';
         }
     }
 
@@ -650,7 +652,7 @@
 
         var header = document.createElement('div');
         header.className = 'keo-inline-header';
-        header.innerHTML = '<div><strong style="font-size:14px;">📋 Ceklist Panduan Keputusan Editor</strong>' +
+        header.innerHTML = '<div><strong style="font-size:14px;">📋 Daftar Ceklist Kelengkapan</strong>' +
             ' <span style="font-size:12px;opacity:0.88;">(' + escapeHtml(stageLabel) + ' · #' + Number(state.submissionId) + ')</span></div>' +
             '<button type="button" class="keo-btn-mini" id="keo-toggle-inline">' + (state.inlineCollapsed ? 'Tampilkan Ceklist' : 'Sembunyikan') + '</button>';
 
@@ -688,12 +690,12 @@
             actionBox.id = 'keo-action-box';
             actionBox.className = 'keo-action-box';
             actionBox.innerHTML = '<div class="keo-action-box-title">' +
-                '<span>📋 Ceklist Keputusan</span>' +
-                '<span id="keo-action-box-badge" class="keo-badge keo-badge-core">Core ' + coreChecked + '/' + coreTotal + ' (' + corePct + '%)</span>' +
+                '<span>📋 Daftar Ceklist Kelengkapan</span>' +
+                '<span id="keo-action-box-badge" class="keo-badge keo-badge-core">CORE ' + coreChecked + '/' + coreTotal + ' (' + corePct + '%)</span>' +
                 '</div>' +
                 '<div class="keo-action-box-sub">Panduan ' + escapeHtml(stageLabel) + ' sebelum memilih keputusan di bawah.</div>' +
                 '<div class="keo-progress-track keo-progress-track-light" style="margin-bottom:8px;"><div class="keo-progress-fill" id="keo-action-progress-fill" style="width:' + corePct + '%;"></div></div>' +
-                '<button type="button" class="keo-action-open-btn" id="keo-action-open-btn">Buka Ceklist Keputusan</button>';
+                '<button type="button" class="keo-action-open-btn" id="keo-action-open-btn">Buka Daftar Ceklist Kelengkapan</button>';
             actionContainer.insertBefore(actionBox, actionContainer.firstChild);
         }
 
@@ -704,7 +706,7 @@
             pill.type = 'button';
             pill.id = 'keo-pill-trigger';
             pill.className = 'keo-pill-trigger';
-            pill.innerHTML = '<span>📋 Ceklist Keputusan · ' + escapeHtml(stageLabel) + '</span>' +
+            pill.innerHTML = '<span>📋 Daftar Ceklist Kelengkapan · ' + escapeHtml(stageLabel) + '</span>' +
                 '<span class="keo-pill-badge" id="keo-pill-badge">' + Number(r.total_checked || 0) + '/' + Number(r.total_items || 0) + '</span>';
         }
 
@@ -718,13 +720,13 @@
         drawer.setAttribute('tabindex', '-1');
         drawer.setAttribute('role', 'dialog');
         drawer.setAttribute('aria-modal', 'true');
-        drawer.setAttribute('aria-label', 'Ceklist Panduan Keputusan Editor');
+        drawer.setAttribute('aria-label', 'Daftar Ceklist Kelengkapan');
 
         drawer.innerHTML = '<div class="keo-drawer-header">' +
-            '<div style="flex:1 1 auto;min-width:0;"><h3 class="keo-drawer-title">📋 Ceklist Panduan Keputusan Editor</h3>' +
-            '<div class="keo-drawer-sub">' + escapeHtml(stageLabel) + ' · Naskah #' + Number(state.submissionId) + ' (Khusus Editor)</div>' +
+            '<div style="flex:1 1 auto;min-width:0;"><h3 class="keo-drawer-title">📋 Daftar Ceklist Kelengkapan</h3>' +
+            '<div class="keo-drawer-sub">' + escapeHtml(stageLabel) + ' · Naskah #' + Number(state.submissionId) + '</div>' +
             '<div class="keo-drawer-progress">' +
-            '<div class="keo-drawer-progress-meta"><span id="keo-drawer-progress-label">' + coreChecked + '/' + coreTotal + ' Item Core Terpenuhi (' + corePct + '%)</span></div>' +
+            '<div class="keo-drawer-progress-meta"><span id="keo-drawer-progress-label">' + coreChecked + '/' + coreTotal + ' CORE Terpenuhi (' + corePct + '%)</span></div>' +
             '<div class="keo-progress-track"><div class="keo-progress-fill" id="keo-drawer-progress-fill" style="width:' + corePct + '%;"></div></div>' +
             '</div></div>' +
             '<button type="button" class="keo-close-btn" id="keo-close-drawer" aria-label="Tutup">&times;</button>' +
@@ -783,8 +785,8 @@
         }).join('');
 
         overlay.innerHTML = '<div class="keo-confirm-box">' +
-            '<h4>⚠️ Konfirmasi Ceklist Keputusan (Soft Guidance)</h4>' +
-            '<p style="font-size:13px;color:#334155;margin:0;">Masih terdapat <strong>' + missingCore.length + ' butir Core</strong> yang belum dicentang:</p>' +
+            '<h4>⚠️ Konfirmasi Daftar Ceklist Kelengkapan</h4>' +
+            '<p style="font-size:13px;color:#334155;margin:0;">Masih terdapat <strong>' + missingCore.length + ' butir CORE</strong> yang belum dicentang:</p>' +
             '<ul>' + listHtml + '</ul>' +
             '<p style="font-size:12px;color:#64748b;margin:0;">Sesuai kebijakan pembinaan jurnal, Anda tetap dapat melanjutkan keputusan atas diskresi editor atau meninjau ceklist terlebih dahulu.</p>' +
             '<div class="keo-confirm-actions">' +
@@ -845,7 +847,7 @@
                     var el = document.querySelector('[data-keo-item="' + m.key + '"]');
                     if (el) { el.classList.add('keo-item-highlight'); }
                 });
-                showToast('Hard Gate aktif: lengkapi ' + missing.length + ' butir Core sebelum melanjutkan keputusan.');
+                showToast('Hard Gate aktif: lengkapi ' + missing.length + ' CORE sebelum melanjutkan keputusan.');
                 return;
             }
 

@@ -11,7 +11,7 @@ msgstr ""
 "Content-Transfer-Encoding: 8bit\n"
 
 msgid "plugins.generic.kisiEditorialOffice.displayName"
-msgstr "Kisi Editorial Office — Decision Checklist"
+msgstr "Kisi Editorial Office — Completeness Checklist"
 
 msgid "plugins.generic.kisiEditorialOffice.description"
 msgstr "Displays an editor-only editorial decision checklist (guided by ICMJE, COPE, WHO, EQUATOR & MEDLINE in mentoring Soft-Guidance mode) on Submission and Review stages."

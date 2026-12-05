@@ -142,7 +142,7 @@ class AutoCheckEvaluator
         if (preg_match('/\b(DATA\s*REPORT|LETTER)\b/u', $norm)) {
             return 'Data Report / Letter: Tanpa abstrak naratif; Keywords & Kontribusi TPB/SDGs tetap wajib diisi.';
         }
-        return 'Standar Artikel Riset: Abstrak 3 bagian (Pendahuluan & Metode, Hasil, Kesimpulan & Saran) · IMRAD + Sumber Pustaka Vancouver.';
+        return 'Standar Artikel: Abstrak 3 bagian (Pendahuluan & Metode, Hasil, Kesimpulan & Saran) · IMRAD + Sumber Pustaka Vancouver.';
     }
 
     private static function hasNonEmptyKeywords(array $keywords): bool

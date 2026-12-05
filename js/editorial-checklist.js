@@ -464,6 +464,12 @@
                 var wrap = container.querySelector('#keo-note-wrap-' + key);
                 if (wrap) {
                     wrap.classList.toggle('keo-open');
+                    if (wrap.classList.contains('keo-open')) {
+                        var noteTa = wrap.querySelector('textarea');
+                        if (noteTa) {
+                            noteTa.focus();
+                        }
+                    }
                 }
             });
         });
@@ -930,7 +936,14 @@
         if (!node || !node.closest) {
             return false;
         }
-        return !!node.closest('#keo-drawer, #keo-drawer-backdrop, #keo-pill-trigger, #keo-confirm-overlay, #keo-toast');
+        return !!node.closest('#keo-drawer, #keo-drawer-backdrop, #keo-pill-trigger, #keo-confirm-overlay, #keo-toast, #keo-inline-card');
+    }
+
+    function isKeoModalActive() {
+        if (state.drawerOpen) {
+            return true;
+        }
+        return !!document.getElementById('keo-confirm-overlay');
     }
 
     function installRekaUiIsolationShield() {
@@ -939,15 +952,39 @@
         }
         window._keoIsolationShieldInstalled = true;
 
-        // Prevent Reka UI DismissableLayer / FocusScope (which sets pointer-events:none on body)
-        // from intercepting clicks/focus inside KEO drawer or closing the OJS Workflow modal.
-        ['pointerdown', 'mousedown', 'focusin', 'focusout'].forEach(function (evtName) {
+        // Prevent Reka UI DismissableLayer / FocusScope (which traps focus in #v-* modals
+        // and sets pointer-events:none on body) from stealing focus back out of KEO inputs.
+        ['pointerdown', 'mousedown', 'focusin', 'focus'].forEach(function (evtName) {
             window.addEventListener(evtName, function (ev) {
                 if (isInsideKeoOverlay(ev.target)) {
                     ev.stopPropagation();
                 }
             }, true);
         });
+
+        // When focus leaves an OJS Reka UI modal to enter a KEO textarea/control, focusout/blur
+        // fires on the *OJS* element (with relatedTarget inside KEO). We must stop that too so
+        // Reka UI FocusScope does not bounce focus back to the background modal.
+        ['focusout', 'blur'].forEach(function (evtName) {
+            window.addEventListener(evtName, function (ev) {
+                if (isKeoModalActive() || isInsideKeoOverlay(ev.target) || isInsideKeoOverlay(ev.relatedTarget)) {
+                    ev.stopPropagation();
+                }
+            }, true);
+        });
+
+        // Stop keyboard/input events inside KEO overlays during bubble phase on document.body
+        // (after target textarea & KEO handlers run, before reaching Reka UI listeners on document).
+        var bubbleStopRoot = document.body || document.documentElement;
+        if (bubbleStopRoot) {
+            ['keydown', 'keyup', 'keypress', 'input'].forEach(function (evtName) {
+                bubbleStopRoot.addEventListener(evtName, function (ev) {
+                    if (isInsideKeoOverlay(ev.target)) {
+                        ev.stopPropagation();
+                    }
+                }, false);
+            });
+        }
 
         // Lock background scrolling when wheel/touch occurs on the backdrop, and keep wheel inside drawer isolated.
         ['wheel', 'touchmove'].forEach(function (evtName) {

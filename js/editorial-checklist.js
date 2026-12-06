@@ -18,7 +18,9 @@
         data: null,
         inlineCollapsed: false,
         saveTimer: null,
-        saving: false
+        saving: false,
+        saveDirty: false,
+        lastSyncedBlock: ''
     };
 
     function escapeHtml(str) {
@@ -233,14 +235,102 @@
                 }
                 state.data = data;
                 state.reviewRoundId = Number(data.review_round_id || ctx.reviewRoundId || 0);
+                state.saveDirty = false;
+                initSyncedBlockBaseline();
                 renderUi();
             })
             .catch(function () {});
     }
 
+    function setSaveStatus(mode, text) {
+        var el = document.getElementById('keo-save-status');
+        if (!el) {
+            return;
+        }
+        el.textContent = text || '';
+        el.className = 'keo-save-status'
+            + (mode === 'saving' ? ' keo-saving' : (mode === 'error' ? ' keo-save-error' : ''));
+    }
+
+    function buildSyncedChecklistNotesText() {
+        if (!state.data) {
+            return '';
+        }
+        var items = Array.isArray(state.data.items) ? state.data.items : [];
+        var checkedMap = state.data.checked || {};
+        var lines = [];
+        items.forEach(function (it) {
+            var key = String(it.key || '');
+            var entry = checkedMap[key];
+            var note = entry && entry.note ? String(entry.note).trim() : '';
+            if (note !== '') {
+                lines.push('- ' + String(it.title || key) + ': ' + note);
+            }
+        });
+        return lines.join('\n');
+    }
+
+    function initSyncedBlockBaseline() {
+        if (!state.data) {
+            state.lastSyncedBlock = '';
+            return;
+        }
+        var block = buildSyncedChecklistNotesText();
+        var currentNote = String(state.data.editor_note || '');
+        if (currentNote.trim() === '' && block !== '') {
+            state.data.editor_note = block;
+            state.lastSyncedBlock = block;
+            return;
+        }
+        state.lastSyncedBlock = (block !== '' && currentNote.indexOf(block) !== -1) ? block : '';
+    }
+
+    function syncItemNotesToSummary(container) {
+        if (!state.data) {
+            return;
+        }
+        var newBlock = buildSyncedChecklistNotesText();
+        var currentSummary = String(state.data.editor_note || '');
+        var prevBlock = String(state.lastSyncedBlock || '');
+        var updatedSummary = '';
+
+        if (prevBlock !== '' && currentSummary.indexOf(prevBlock) !== -1) {
+            updatedSummary = currentSummary
+                .replace(prevBlock, newBlock)
+                .replace(/\n{3,}/g, '\n\n')
+                .trim();
+        } else if (currentSummary.trim() === '') {
+            updatedSummary = newBlock;
+        } else {
+            updatedSummary = newBlock !== ''
+                ? (currentSummary.trim() + '\n\n' + newBlock)
+                : currentSummary.trim();
+        }
+
+        state.lastSyncedBlock = newBlock;
+        state.data.editor_note = updatedSummary;
+
+        var scope = container || document.getElementById('keo-workflow-card');
+        var sumTa = scope ? scope.querySelector('#keo-editor-summary-note') : document.getElementById('keo-editor-summary-note');
+        if (sumTa && sumTa.value !== updatedSummary) {
+            sumTa.value = updatedSummary;
+        }
+    }
+
     function queueSaveDraft() {
+        state.saveDirty = true;
+        setSaveStatus('saving', 'Menyimpan...');
         clearTimeout(state.saveTimer);
         state.saveTimer = setTimeout(saveDraftNow, 350);
+    }
+
+    function flushPendingSave() {
+        clearTimeout(state.saveTimer);
+        state.saveTimer = null;
+        if (state.saveDirty) {
+            return saveDraftNow();
+        }
+        return Promise.resolve(null);
     }
 
     function saveDraftNow() {
@@ -248,6 +338,8 @@
             return Promise.resolve(null);
         }
         state.saving = true;
+        state.saveDirty = false;
+        setSaveStatus('saving', 'Menyimpan...');
         var url = buildUrl('saveState', {});
         return fetch(url, {
             method: 'POST',
@@ -265,19 +357,37 @@
                 editor_note: state.data.editor_note || ''
             })
         })
-            .then(function (r) { return r.json(); })
+            .then(function (r) {
+                return r.json().catch(function () { return null; }).then(function (json) {
+                    if (!r.ok) {
+                        return { ok: false, error: (json && json.error) ? json.error : ('HTTP ' + r.status) };
+                    }
+                    return json;
+                });
+            })
             .then(function (res) {
                 state.saving = false;
                 if (res && res.ok) {
+                    if (res.review_round_id) {
+                        state.reviewRoundId = Number(res.review_round_id);
+                    }
                     state.data.checked = res.checked || state.data.checked;
                     state.data.readiness = res.readiness || state.data.readiness;
                     state.data.updated_at = res.saved_at || state.data.updated_at;
                     updateReadinessBadges();
+                    setSaveStatus('saved', '✓ Tersimpan');
+                } else {
+                    state.saveDirty = true;
+                    setSaveStatus('error', 'Gagal menyimpan');
+                    showToast((res && res.error) ? res.error : 'Gagal menyimpan daftar ceklist. Periksa koneksi Anda.');
                 }
                 return res;
             })
             .catch(function () {
                 state.saving = false;
+                state.saveDirty = true;
+                setSaveStatus('error', 'Gagal menyimpan');
+                showToast('Gagal menyimpan daftar ceklist karena gangguan jaringan.');
                 return null;
             });
     }
@@ -417,10 +527,13 @@
 
         html += '<div class="keo-summary-box">';
         html += '<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:6px;flex-wrap:wrap;">';
+        html += '<div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">';
         html += '<strong style="font-size:12.5px;">Catatan Keputusan Internal Editor</strong>';
-        html += '<button type="button" class="keo-btn-mini" id="keo-copy-all-missing">📋 Salin Saran Butir Belum Terpenuhi</button>';
+        html += '<span id="keo-save-status" class="keo-save-status">' + (data.updated_at ? '✓ Tersimpan' : '') + '</span>';
         html += '</div>';
-        html += '<textarea class="keo-textarea" id="keo-editor-summary-note" rows="2" placeholder="Ringkasan pertimbangan editor (hanya terlihat oleh tim editor)...">' + escapeHtml(data.editor_note || '') + '</textarea>';
+        html += '<button type="button" class="keo-btn-send-author" id="keo-send-to-author">✉️ Kirim Catatan kepada Penulis</button>';
+        html += '</div>';
+        html += '<textarea class="keo-textarea" id="keo-editor-summary-note" rows="4" placeholder="Ringkasan pertimbangan editor (otomatis tersinkron dari catatan butir ceklist; dapat ditambah/diedit manual)...">' + escapeHtml(data.editor_note || '') + '</textarea>';
         html += '</div>';
 
         var history = Array.isArray(data.history) ? data.history : [];
@@ -491,7 +604,15 @@
                     note: ta.value,
                     updated_at: new Date().toISOString()
                 };
+                var toggleBtn = container.querySelector('[data-keo-toggle-note="' + key + '"]');
+                if (toggleBtn) {
+                    toggleBtn.textContent = String(ta.value || '').trim() ? '📝 Catatan (terisi)' : '📝 Catatan';
+                }
+                syncItemNotesToSummary(container);
                 queueSaveDraft();
+            });
+            ta.addEventListener('blur', function () {
+                flushPendingSave();
             });
         });
 
@@ -505,23 +626,10 @@
             });
         });
 
-        var copyMissingBtn = container.querySelector('#keo-copy-all-missing');
-        if (copyMissingBtn) {
-            copyMissingBtn.addEventListener('click', function () {
-                var checkedMap = state.data.checked || {};
-                var snippets = [];
-                items.forEach(function (it) {
-                    if (!checkedMap[it.key] || !checkedMap[it.key].checked) {
-                        if (it.feedback_snippet) {
-                            snippets.push('- ' + it.feedback_snippet);
-                        }
-                    }
-                });
-                if (snippets.length === 0) {
-                    showToast('Seluruh butir ceklist sudah tercentang.');
-                    return;
-                }
-                insertFeedbackText('Berikut beberapa catatan pembinaan untuk penyempurnaan naskah Anda:\n' + snippets.join('\n'));
+        var sendAuthorBtn = container.querySelector('#keo-send-to-author');
+        if (sendAuthorBtn) {
+            sendAuthorBtn.addEventListener('click', function () {
+                openDiscussionWithEditorNotes(container, sendAuthorBtn);
             });
         }
 
@@ -531,7 +639,188 @@
                 state.data.editor_note = sumTa.value;
                 queueSaveDraft();
             });
+            sumTa.addEventListener('blur', function () {
+                flushPendingSave();
+            });
         }
+    }
+
+    function formatNotesHtmlForTinyMce(plainText) {
+        return String(plainText || '')
+            .replace(/\r\n/g, '\n')
+            .split(/\n{2,}/)
+            .map(function (paragraph) {
+                return '<p>' + escapeHtml(paragraph).replace(/\n/g, '<br>') + '</p>';
+            })
+            .join('');
+    }
+
+    function buildDiscussionSubject() {
+        return 'Editor Notes, Needs Attention';
+    }
+
+    function buildDiscussionMessageBody(notesText) {
+        return 'Dear Corresponding Authors\n\n'
+            + 'Thank you for submitting your manuscript to our journal. Following the editorial assessment, several comments and recommendations have been provided that require your attention before the manuscript can proceed to the next stage of the publication process.\n\n'
+            + String(notesText || '').trim() + '\n\n'
+            + 'regards,\nEditor';
+    }
+
+    function findAddDiscussionButton() {
+        var primaryItems = document.querySelector('[data-cy="workflow-primary-items"]');
+        if (!primaryItems) {
+            return null;
+        }
+        return primaryItems.querySelector('[id^="component-grid-queries-queriesgrid-"] a.pkp_linkaction_addQuery')
+            || primaryItems.querySelector('a[href*="add-query"]');
+    }
+
+    function populateOjsDiscussionForm(formEl, subjectText, messagePlain, messageHtml) {
+        if (!formEl) {
+            return;
+        }
+
+        // 1. Check all participant checkboxes in the list
+        formEl.querySelectorAll('input[type="checkbox"][name="users[]"]').forEach(function (chk) {
+            if (!chk.checked) {
+                chk.checked = true;
+                chk.dispatchEvent(new Event('change', { bubbles: true }));
+            }
+        });
+
+        // 2. Keep "choose a predefined message..." empty without overriding Subject/Message when already empty
+        var tplSelect = formEl.querySelector('select#template, select[name="template"]');
+        if (tplSelect && tplSelect.value !== '') {
+            tplSelect.value = '';
+            tplSelect.selectedIndex = 0;
+            tplSelect.dispatchEvent(new Event('change', { bubbles: true }));
+        }
+
+        // 3. Populate Subject
+        var subjInput = formEl.querySelector('input[name="subject"]');
+        if (subjInput) {
+            subjInput.value = subjectText;
+            subjInput.dispatchEvent(new Event('input', { bubbles: true }));
+            subjInput.dispatchEvent(new Event('change', { bubbles: true }));
+        }
+
+        // 4. Populate Message (underlying textarea + async-initialized TinyMCE editor)
+        var commentTa = formEl.querySelector('textarea[name="comment"]');
+        if (commentTa) {
+            commentTa.value = messageHtml;
+            commentTa.dispatchEvent(new Event('input', { bubbles: true }));
+            commentTa.dispatchEvent(new Event('change', { bubbles: true }));
+
+            var tries = 0;
+            var maxTries = 25;
+            var applyToTinyMce = function () {
+                var mce = null;
+                if (window.tinymce && commentTa.id && typeof window.tinymce.get === 'function') {
+                    mce = window.tinymce.get(commentTa.id);
+                }
+                if (!mce && window.tinymce && Array.isArray(window.tinymce.editors)) {
+                    for (var i = 0; i < window.tinymce.editors.length; i++) {
+                        var ed = window.tinymce.editors[i];
+                        if (ed && ed.targetElm === commentTa) {
+                            mce = ed;
+                            break;
+                        }
+                    }
+                }
+                if (mce && typeof mce.setContent === 'function') {
+                    mce.setContent(messageHtml);
+                    if (typeof mce.save === 'function') {
+                        mce.save();
+                    }
+                    if (typeof mce.fire === 'function') {
+                        mce.fire('change');
+                    }
+                    return true;
+                }
+                return false;
+            };
+
+            if (!applyToTinyMce()) {
+                var mceTimer = setInterval(function () {
+                    tries++;
+                    if (applyToTinyMce() || tries >= maxTries) {
+                        clearInterval(mceTimer);
+                    }
+                }, 100);
+            }
+        }
+    }
+
+    function openDiscussionWithEditorNotes(container, triggerBtn) {
+        syncItemNotesToSummary(container);
+        var noteText = String((state.data && state.data.editor_note) || '').trim();
+        if (noteText === '') {
+            showToast('Catatan Keputusan Internal Editor masih kosong. Isi catatan terlebih dahulu.');
+            var sumTa = (container || document).querySelector('#keo-editor-summary-note');
+            if (sumTa) {
+                sumTa.focus();
+            }
+            return;
+        }
+
+        var addBtn = findAddDiscussionButton();
+        if (!addBtn) {
+            showToast('Tombol Add discussion tidak ditemukan pada tahap workflow ini.');
+            return;
+        }
+
+        if (triggerBtn) {
+            triggerBtn.disabled = true;
+        }
+
+        var existingForms = Array.prototype.slice.call(document.querySelectorAll('form#queryForm'));
+        var subjectText = buildDiscussionSubject();
+        var messagePlain = buildDiscussionMessageBody(noteText);
+        var messageHtml = formatNotesHtmlForTinyMce(messagePlain);
+
+        flushPendingSave().finally(function () {
+            addBtn.click();
+
+            var elapsed = 0;
+            var pollMs = 120;
+            var timeoutMs = 10000;
+            var waitTimer = setInterval(function () {
+                elapsed += pollMs;
+                var allForms = document.querySelectorAll('form#queryForm');
+                var newForm = null;
+                for (var i = allForms.length - 1; i >= 0; i--) {
+                    if (existingForms.indexOf(allForms[i]) === -1) {
+                        newForm = allForms[i];
+                        break;
+                    }
+                }
+                if (!newForm && allForms.length > 0 && elapsed > 300) {
+                    newForm = allForms[allForms.length - 1];
+                }
+
+                if (newForm) {
+                    var hasUsersOrSubject = newForm.querySelector('input[name="subject"]')
+                        || newForm.querySelector('input[type="checkbox"][name="users[]"]');
+                    if (hasUsersOrSubject) {
+                        clearInterval(waitTimer);
+                        populateOjsDiscussionForm(newForm, subjectText, messagePlain, messageHtml);
+                        if (triggerBtn) {
+                            triggerBtn.disabled = false;
+                        }
+                        showToast('Form Add discussion terisi. Periksa daftar participants & catatan lalu klik OK.');
+                        return;
+                    }
+                }
+
+                if (elapsed >= timeoutMs) {
+                    clearInterval(waitTimer);
+                    if (triggerBtn) {
+                        triggerBtn.disabled = false;
+                    }
+                    showToast('Modal Add discussion lambat merespons. Silakan isi catatan manual jika belum terisi.');
+                }
+            }, pollMs);
+        });
     }
 
     function recomputeLocalReadiness() {
@@ -711,10 +1000,12 @@
             || !isStageActiveInSettings(ctx.stageId)
         ) {
             if (state.contextKey !== '' || document.getElementById('keo-workflow-card')) {
+                flushPendingSave();
                 state.contextKey = '';
                 state.submissionId = 0;
                 state.stageId = 0;
                 state.reviewRoundId = 0;
+                state.lastSyncedBlock = '';
                 state.data = null;
                 removeExistingUi();
             }
@@ -735,6 +1026,7 @@
             return;
         }
 
+        flushPendingSave();
         state.contextKey = nextKey;
         state.submissionId = ctx.submissionId;
         state.stageId = ctx.stageId;
@@ -803,6 +1095,8 @@
         }
 
         window.addEventListener('popstate', syncContextAndLoad);
+        window.addEventListener('pagehide', flushPendingSave);
+        window.addEventListener('beforeunload', flushPendingSave);
         setInterval(syncContextAndLoad, 1500);
     }
 

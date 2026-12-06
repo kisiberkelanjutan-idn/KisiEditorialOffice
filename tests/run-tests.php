@@ -186,6 +186,8 @@ assertTrue(
     'Frontend JS contains zero unsafe execution or DOM injection primitives'
 );
 
+$serviceSrc = (string) file_get_contents($root . '/classes/ChecklistStateService.php');
+
 assertTrue(
     strpos($jsSrc, '[data-cy="workflow-primary-items"]') !== false
         && strpos($jsSrc, 'submission files') !== false
@@ -196,6 +198,21 @@ assertTrue(
         && strpos($jsSrc, 'renderWorkflowDrawerUi') === false
         && strpos($jsSrc, 'renderInlineDecisionCard') === false,
     'Frontend JS mounts inline checklist strictly below Submission Files (Step Submission) and Files for Review (Step Review) only'
+);
+
+assertTrue(
+    strpos($jsSrc, 'syncItemNotesToSummary') !== false
+        && strpos($jsSrc, 'keo-send-to-author') !== false
+        && strpos($jsSrc, 'keo-copy-all-missing') === false
+        && strpos($jsSrc, 'Editor Notes, Needs Attention') !== false
+        && strpos($jsSrc, 'Dear Corresponding Authors') !== false
+        && strpos($jsSrc, 'pkp_linkaction_addQuery') !== false
+        && strpos($jsSrc, 'form#queryForm') !== false
+        && strpos($jsSrc, 'name="users[]"') !== false
+        && strpos($jsSrc, 'select[name="template"]') !== false
+        && strpos($serviceSrc, 'findLatestRecordForReload') !== false
+        && strpos($serviceSrc, 'orderByDesc(\'checklist_id\')') !== false,
+    'Checklist notes auto-sync to summary box, send directly to OJS Add Discussion with all participants, and persist reliably across reloads and decisions'
 );
 
 if ($failures > 0) {

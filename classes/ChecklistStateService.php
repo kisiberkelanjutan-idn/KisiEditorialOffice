@@ -42,7 +42,7 @@ class ChecklistStateService
             ? (int) ($autoCheck['review_round_id'] ?? $reviewRoundId)
             : 0;
 
-        $draft = $this->findActiveDraft($contextId, $submissionId, $stageId, $effectiveRoundId);
+        $draft = $this->findLatestRecordForReload($contextId, $submissionId, $stageId, $effectiveRoundId);
         $checkedMap = [];
         $editorNote = '';
         $updatedAt = '';
@@ -99,9 +99,20 @@ class ChecklistStateService
         int $userId,
         ?int $targetDecision = null
     ): array {
-        $effectiveRoundId = ($stageId === ChecklistPresetProvider::STAGE_REVIEW) ? max(0, $reviewRoundId) : 0;
         $settings = $this->plugin->getEffectiveSettings($contextId);
         $stageItems = ChecklistPresetProvider::getItemsForStage($stageId, $settings);
+
+        $requestedRoundId = ($stageId === ChecklistPresetProvider::STAGE_REVIEW) ? max(0, $reviewRoundId) : 0;
+        $autoCheck = AutoCheckEvaluator::evaluate(
+            $contextId,
+            $submissionId,
+            $stageId,
+            $requestedRoundId,
+            (int) $settings['minCompletedReviewers']
+        );
+        $effectiveRoundId = ($stageId === ChecklistPresetProvider::STAGE_REVIEW)
+            ? max(0, $requestedRoundId > 0 ? $requestedRoundId : (int) ($autoCheck['review_round_id'] ?? 0))
+            : 0;
 
         $sanitizedChecked = [];
         $allowedKeys = [];
@@ -122,27 +133,27 @@ class ChecklistStateService
             ];
         }
 
-        $autoCheck = AutoCheckEvaluator::evaluate(
-            $contextId,
-            $submissionId,
-            $stageId,
-            $effectiveRoundId,
-            (int) $settings['minCompletedReviewers']
-        );
-
         $checkedJson = json_encode($sanitizedChecked, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES) ?: '{}';
         $autoJson = json_encode($autoCheck, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES) ?: '{}';
+        $trimmedEditorNote = mb_substr(trim($editorNote), 0, 15000, 'UTF-8');
         $nowDb = date('Y-m-d H:i:s');
 
         $existing = $this->findActiveDraft($contextId, $submissionId, $stageId, $effectiveRoundId);
+        if (!$existing && $stageId === ChecklistPresetProvider::STAGE_REVIEW && $effectiveRoundId > 0) {
+            $legacyRoundZeroDraft = $this->findActiveDraft($contextId, $submissionId, $stageId, 0);
+            if ($legacyRoundZeroDraft) {
+                $existing = $legacyRoundZeroDraft;
+            }
+        }
         if ($existing) {
             DB::table(KisiEditorialOfficeMigration::TABLE_NAME)
                 ->where('checklist_id', (int) $existing->checklist_id)
                 ->update([
+                    'review_round_id' => $effectiveRoundId,
                     'target_decision' => $targetDecision,
                     'checked_items_json' => $checkedJson,
                     'auto_snapshot_json' => $autoJson,
-                    'editor_note' => mb_substr(trim($editorNote), 0, 2000, 'UTF-8'),
+                    'editor_note' => $trimmedEditorNote,
                     'updated_by_user_id' => $userId,
                     'updated_at' => $nowDb,
                 ]);
@@ -156,7 +167,7 @@ class ChecklistStateService
                 'target_decision' => $targetDecision,
                 'checked_items_json' => $checkedJson,
                 'auto_snapshot_json' => $autoJson,
-                'editor_note' => mb_substr(trim($editorNote), 0, 2000, 'UTF-8'),
+                'editor_note' => $trimmedEditorNote,
                 'updated_by_user_id' => $userId,
                 'created_at' => $nowDb,
                 'updated_at' => $nowDb,
@@ -173,7 +184,9 @@ class ChecklistStateService
         return [
             'ok' => true,
             'saved_at' => $nowIso,
+            'review_round_id' => $effectiveRoundId,
             'checked' => $sanitizedChecked,
+            'editor_note' => $trimmedEditorNote,
             'readiness' => $readiness,
         ];
     }
@@ -221,6 +234,50 @@ class ChecklistStateService
             ->where('review_round_id', $reviewRoundId)
             ->where('decision_id', 0)
             ->first();
+    }
+
+    /**
+     * Resolve the latest saved checklist state so returning to Submission/Review later
+     * (even after editorial decisions converted prior drafts into decision snapshots)
+     * never resets to a blank checklist.
+     */
+    private function findLatestRecordForReload(int $contextId, int $submissionId, int $stageId, int $reviewRoundId)
+    {
+        $draft = $this->findActiveDraft($contextId, $submissionId, $stageId, $reviewRoundId);
+        if ($draft) {
+            return $draft;
+        }
+
+        if ($stageId === ChecklistPresetProvider::STAGE_REVIEW && $reviewRoundId > 0) {
+            $fallbackDraft = $this->findActiveDraft($contextId, $submissionId, $stageId, 0);
+            if ($fallbackDraft) {
+                return $fallbackDraft;
+            }
+        }
+
+        $latestForRound = DB::table(KisiEditorialOfficeMigration::TABLE_NAME)
+            ->where('context_id', $contextId)
+            ->where('submission_id', $submissionId)
+            ->where('stage_id', $stageId)
+            ->where('review_round_id', $reviewRoundId)
+            ->orderByDesc('updated_at')
+            ->orderByDesc('checklist_id')
+            ->first();
+        if ($latestForRound) {
+            return $latestForRound;
+        }
+
+        if ($stageId === ChecklistPresetProvider::STAGE_REVIEW && $reviewRoundId > 0) {
+            return DB::table(KisiEditorialOfficeMigration::TABLE_NAME)
+                ->where('context_id', $contextId)
+                ->where('submission_id', $submissionId)
+                ->where('stage_id', $stageId)
+                ->orderByDesc('updated_at')
+                ->orderByDesc('checklist_id')
+                ->first();
+        }
+
+        return null;
     }
 
     /**

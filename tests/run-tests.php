@@ -186,6 +186,18 @@ assertTrue(
     'Frontend JS contains zero unsafe execution or DOM injection primitives'
 );
 
+assertTrue(
+    strpos($jsSrc, '[data-cy="workflow-primary-items"]') !== false
+        && strpos($jsSrc, 'submission files') !== false
+        && strpos($jsSrc, 'files for review') !== false
+        && strpos($jsSrc, 'keo-workflow-card') !== false
+        && strpos($jsSrc, 'workflow_1') !== false
+        && strpos($jsSrc, 'workflow_3') !== false
+        && strpos($jsSrc, 'renderWorkflowDrawerUi') === false
+        && strpos($jsSrc, 'renderInlineDecisionCard') === false,
+    'Frontend JS mounts inline checklist strictly below Submission Files (Step Submission) and Files for Review (Step Review) only'
+);
+
 if ($failures > 0) {
     fwrite(STDERR, "\nTotal test failures: {$failures}\n");
     exit(1);

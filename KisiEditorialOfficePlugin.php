@@ -241,6 +241,7 @@ class KisiEditorialOfficePlugin extends GenericPlugin
             $endpoints = [
                 'getState' => $dispatcher->url($request, PKPApplication::ROUTE_PAGE, $context->getPath(), 'kisiEditorialOffice', 'getState'),
                 'saveState' => $dispatcher->url($request, PKPApplication::ROUTE_PAGE, $context->getPath(), 'kisiEditorialOffice', 'saveState'),
+                'recordSnapshot' => $dispatcher->url($request, PKPApplication::ROUTE_PAGE, $context->getPath(), 'kisiEditorialOffice', 'recordSnapshot'),
                 'validateBeforeDecision' => $dispatcher->url($request, PKPApplication::ROUTE_PAGE, $context->getPath(), 'kisiEditorialOffice', 'validateBeforeDecision'),
             ];
 

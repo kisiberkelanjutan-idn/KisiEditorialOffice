@@ -11,9 +11,11 @@ declare(strict_types=1);
 $root = dirname(__DIR__);
 require_once $root . '/classes/ChecklistPresetProvider.php';
 require_once $root . '/classes/AutoCheckEvaluator.php';
+require_once $root . '/classes/ChecklistStateService.php';
 
 use APP\plugins\generic\kisiEditorialOffice\classes\AutoCheckEvaluator;
 use APP\plugins\generic\kisiEditorialOffice\classes\ChecklistPresetProvider;
+use APP\plugins\generic\kisiEditorialOffice\classes\ChecklistStateService;
 
 $failures = 0;
 function assertTrue(bool $cond, string $msg): void
@@ -213,6 +215,86 @@ assertTrue(
         && strpos($serviceSrc, 'findLatestRecordForReload') !== false
         && strpos($serviceSrc, 'orderByDesc(\'checklist_id\')') !== false,
     'Checklist notes auto-sync to summary box, send directly to OJS Add Discussion with all participants, and persist reliably across reloads and decisions'
+);
+
+// 6. Checklist history breakdown, labels, per-item previous notes & UI/backend wiring
+$sampleCheckedMap = [
+    'sub_scope' => ['checked' => true, 'note' => 'Sesuai fokus jurnal kesehatan'],
+    'sub_similarity' => ['checked' => false, 'note' => 'Similarity masih 24%, mohon parafrase bagian Pendahuluan'],
+    'legacy_custom_check' => ['checked' => false, 'note' => 'Catatan legacy tetap harus muncul di riwayat'],
+];
+$historyDetails = ChecklistStateService::buildHistoryItemDetails($sampleCheckedMap, $subItems);
+assertTrue(
+    $historyDetails['checked_count'] === 1
+        && $historyDetails['core_checked'] === 1
+        && $historyDetails['core_total'] === count($subItems)
+        && $historyDetails['noted_count'] === 3
+        && count($historyDetails['noted_items']) === 3
+        && $historyDetails['noted_items'][0]['key'] === 'sub_scope'
+        && $historyDetails['noted_items'][1]['key'] === 'sub_similarity'
+        && $historyDetails['noted_items'][1]['checked'] === false
+        && $historyDetails['noted_items'][2]['key'] === 'legacy_custom_check',
+    'buildHistoryItemDetails computes checked/core/noted counts accurately and preserves legacy noted items'
+);
+
+assertTrue(
+    ChecklistStateService::resolveDecisionLabel($dMap['EXTERNAL_REVIEW'], 'decision', $dMap) === 'Keputusan: Kirim ke Review'
+        && ChecklistStateService::resolveDecisionLabel($dMap['PENDING_REVISIONS'], 'decision', $dMap) === 'Keputusan: Minta Revisi'
+        && ChecklistStateService::resolveDecisionLabel($dMap['ACCEPT'], 'decision', $dMap) === 'Keputusan: Terima Naskah'
+        && ChecklistStateService::resolveDecisionLabel($dMap['INITIAL_DECLINE'], 'decision', $dMap) === 'Keputusan: Tolak Awal (Desk Reject)'
+        && ChecklistStateService::resolveDecisionLabel(null, 'sent_to_author', $dMap) === 'Dikirim ke Penulis (Discussion)'
+        && ChecklistStateService::resolveDecisionLabel(null, 'stage_draft', $dMap) === 'Ceklist Tahap/Putaran Sebelumnya'
+        && ChecklistStateService::resolveDecisionLabel(null, 'manual_snapshot', $dMap) === 'Riwayat Ceklist Tersimpan',
+    'resolveDecisionLabel maps OJS editorial decisions and checklist snapshot events to clear Indonesian labels'
+);
+
+$mockHistory = [
+    [
+        'stage_label' => 'Step Review · Putaran 2',
+        'event_label' => 'Dikirim ke Penulis (Discussion)',
+        'editor_name' => 'Editor B',
+        'updated_at' => '2026-12-14 09:00:00',
+        'noted_items' => [
+            ['key' => 'rev_method', 'checked' => false, 'note' => 'Catatan terbaru untuk metode'],
+        ],
+    ],
+    [
+        'stage_label' => 'Step Review · Putaran 1',
+        'event_label' => 'Keputusan: Minta Revisi',
+        'editor_name' => 'Editor A',
+        'updated_at' => '2026-12-10 08:00:00',
+        'noted_items' => [
+            ['key' => 'rev_method', 'checked' => false, 'note' => 'Catatan lama yang harus tertimpa'],
+            ['key' => 'rev_ethics', 'checked' => true, 'note' => 'Nomor etik sudah tercantum di halaman 3'],
+        ],
+    ],
+];
+$prevItemNotes = ChecklistStateService::extractPreviousItemNotes($mockHistory);
+assertTrue(
+    isset($prevItemNotes['rev_method'], $prevItemNotes['rev_ethics'])
+        && $prevItemNotes['rev_method']['note'] === 'Catatan terbaru untuk metode'
+        && $prevItemNotes['rev_method']['editor_name'] === 'Editor B'
+        && $prevItemNotes['rev_ethics']['note'] === 'Nomor etik sudah tercantum di halaman 3'
+        && $prevItemNotes['rev_ethics']['checked'] === true,
+    'extractPreviousItemNotes preserves newest note per checklist item without overwriting from older entries'
+);
+
+$migrationSrc = (string) file_get_contents($root . '/classes/migration/KisiEditorialOfficeMigration.php');
+$cssSrc = (string) file_get_contents($root . '/styles/editorial-checklist.css');
+assertTrue(
+    strpos($migrationSrc, 'LOG_TABLE_NAME') !== false
+        && strpos($migrationSrc, 'kisi_editorial_checklist_logs') !== false
+        && strpos($handlerSrc, 'public function recordSnapshot(') !== false
+        && strpos($pluginSrc, "'recordSnapshot'") !== false
+        && strpos($serviceSrc, 'previous_item_notes') !== false
+        && strpos($jsSrc, 'recordChecklistSnapshot') !== false
+        && strpos($jsSrc, 'buildHistorySectionHtml') !== false
+        && strpos($jsSrc, 'keo-prev-item-note') !== false
+        && strpos($jsSrc, 'keo-history-section') !== false
+        && strpos($jsSrc, 'keo-save-snapshot-btn') !== false
+        && strpos($cssSrc, '.keo-history-card') !== false
+        && strpos($cssSrc, '.keo-prev-item-note') !== false,
+    'Checklist history persistence table, recordSnapshot endpoint, inline prior-note callouts, and expandable history panel are fully wired'
 );
 
 if ($failures > 0) {

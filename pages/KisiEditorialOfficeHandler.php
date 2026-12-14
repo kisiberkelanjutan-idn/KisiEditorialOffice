@@ -29,6 +29,7 @@ class KisiEditorialOfficeHandler extends Handler
         $this->addRoleAssignment($allowedRoles, [
             'getState',
             'saveState',
+            'recordSnapshot',
             'validateBeforeDecision',
         ]);
     }
@@ -44,7 +45,7 @@ class KisiEditorialOfficeHandler extends Handler
         $this->addPolicy(new RoleBasedHandlerOperationPolicy(
             $request,
             $allowedRoles,
-            ['getState', 'saveState', 'validateBeforeDecision']
+            ['getState', 'saveState', 'recordSnapshot', 'validateBeforeDecision']
         ));
 
         return parent::authorize($request, $args, $roleAssignments);
@@ -145,6 +146,57 @@ class KisiEditorialOfficeHandler extends Handler
             $checkedMap,
             $editorNote,
             (int) $user->getId(),
+            $targetDecision
+        );
+
+        $this->sendJson($result);
+    }
+
+    public function recordSnapshot($args, $request): void
+    {
+        if (!$request->isPost()) {
+            $this->jsonError('Metode harus POST.', 405);
+            return;
+        }
+
+        $context = $request->getContext();
+        $user = $request->getUser();
+        if (!$context || !$user || !$this->plugin->userHasEditorialRole($request, (int) $context->getId())) {
+            $this->jsonError('Akses ditolak.', 403);
+            return;
+        }
+
+        if (!$this->verifyCsrf($request)) {
+            $this->jsonError('Token keamanan CSRF tidak valid.', 403);
+            return;
+        }
+
+        $body = $this->readJsonBody();
+        $submissionId = (int) ($body['submissionId'] ?? $request->getUserVar('submissionId'));
+        $stageId = (int) ($body['stageId'] ?? $request->getUserVar('stageId'));
+        $reviewRoundId = (int) ($body['reviewRoundId'] ?? $request->getUserVar('reviewRoundId') ?? 0);
+        $rawDecision = $body['decision'] ?? $request->getUserVar('decision');
+        $targetDecision = ($rawDecision !== null && $rawDecision !== '') ? (int) $rawDecision : null;
+        $eventType = trim((string) ($body['event_type'] ?? $request->getUserVar('event_type') ?? 'sent_to_author'));
+        $checkedMap = is_array($body['checked'] ?? null) ? $body['checked'] : [];
+        $editorNote = (string) ($body['editor_note'] ?? '');
+
+        if ($submissionId <= 0 || !in_array($stageId, [ChecklistPresetProvider::STAGE_SUBMISSION, ChecklistPresetProvider::STAGE_REVIEW], true)) {
+            $this->jsonError('Parameter submissionId atau stageId tidak valid.', 400);
+            return;
+        }
+
+        $this->plugin->ensureDatabaseSchema();
+        $service = new ChecklistStateService($this->plugin);
+        $result = $service->recordSnapshot(
+            (int) $context->getId(),
+            $submissionId,
+            $stageId,
+            $reviewRoundId,
+            $checkedMap,
+            $editorNote,
+            (int) $user->getId(),
+            $eventType,
             $targetDecision
         );
 

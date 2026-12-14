@@ -528,6 +528,249 @@
     margin-top: 12px;
 }
 
+.keo-btn-history-jump {
+    background: #fffbeb;
+    border-color: #fcd34d;
+    color: #92400e;
+    align-items: center;
+    gap: 4px;
+}
+
+.keo-btn-history-jump:hover {
+    background: #fef3c7;
+}
+
+.keo-prev-item-note {
+    margin-top: 6px;
+    padding: 6px 9px;
+    border-radius: 6px;
+    background: #fffbeb;
+    border: 1px solid #fde68a;
+    border-left: 3px solid #d97706;
+    font-size: 11.8px;
+    line-height: 1.45;
+    color: #78350f;
+}
+
+.keo-prev-item-note-compact {
+    padding: 3px 8px;
+    background: #f8fafc;
+    border-color: #cbd5e1;
+    border-left-color: #0f766e;
+    color: #475569;
+}
+
+.keo-prev-item-note-label {
+    font-weight: 700;
+}
+
+.keo-prev-item-note-text {
+    white-space: pre-wrap;
+    word-break: break-word;
+}
+
+.keo-history-section {
+    margin-top: 14px;
+    padding-top: 12px;
+    border-top: 1px dashed #cbd5e1;
+}
+
+.keo-history-header {
+    margin-bottom: 8px;
+}
+
+.keo-history-header-title {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+    font-size: 12.5px;
+    color: #0f172a;
+}
+
+.keo-history-header-sub {
+    font-size: 11.5px;
+    color: #64748b;
+    margin-top: 2px;
+}
+
+.keo-history-list {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+}
+
+.keo-history-card {
+    background: #ffffff;
+    border: 1px solid #cbd5e1;
+    border-radius: 8px;
+    overflow: hidden;
+}
+
+.keo-history-card-toggle {
+    width: 100%;
+    background: #f8fafc;
+    border: none;
+    border-bottom: 1px solid transparent;
+    padding: 8px 11px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    flex-wrap: wrap;
+    cursor: pointer;
+    text-align: left;
+    font-family: inherit;
+    color: #0f172a;
+}
+
+.keo-history-card-toggle:hover {
+    background: #f1f5f9;
+}
+
+.keo-history-card.keo-history-open .keo-history-card-toggle {
+    border-bottom-color: #e2e8f0;
+}
+
+.keo-history-meta-left,
+.keo-history-meta-right {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: wrap;
+}
+
+.keo-history-meta-right {
+    font-size: 11.5px;
+    color: #475569;
+    margin-left: auto;
+}
+
+.keo-history-chevron {
+    font-weight: 700;
+    color: #334155;
+    margin-left: 2px;
+}
+
+.keo-hist-badge-sent {
+    background: #ccfbf1;
+    color: #115e59;
+}
+
+.keo-hist-badge-decision {
+    background: #e0e7ff;
+    color: #3730a3;
+}
+
+.keo-hist-badge-stage {
+    background: #e2e8f0;
+    color: #334155;
+}
+
+.keo-history-card-body {
+    display: none;
+    padding: 10px 12px;
+    font-size: 12px;
+}
+
+.keo-history-card.keo-history-open .keo-history-card-body {
+    display: block;
+}
+
+.keo-history-subhead {
+    font-size: 11.5px;
+    font-weight: 700;
+    color: #334155;
+    margin: 0 0 6px 0;
+}
+
+.keo-history-notes-list {
+    list-style: none;
+    margin: 0 0 10px 0;
+    padding: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+}
+
+.keo-history-note-item {
+    background: #fffbeb;
+    border: 1px solid #fde68a;
+    border-left: 3px solid #d97706;
+    border-radius: 6px;
+    padding: 7px 9px;
+}
+
+.keo-history-note-title {
+    display: flex;
+    align-items: flex-start;
+    gap: 6px;
+    font-size: 12px;
+    color: #0f172a;
+    margin-bottom: 3px;
+}
+
+.keo-history-note-text {
+    font-size: 12px;
+    color: #78350f;
+    line-height: 1.45;
+    white-space: pre-wrap;
+    word-break: break-word;
+    padding-left: 20px;
+}
+
+.keo-history-summary-note {
+    background: #f8fafc;
+    border: 1px solid #e2e8f0;
+    border-radius: 6px;
+    padding: 7px 9px;
+    font-size: 12px;
+    color: #1e293b;
+    line-height: 1.5;
+    white-space: pre-wrap;
+    word-break: break-word;
+    margin-bottom: 8px;
+}
+
+.keo-history-empty-note {
+    font-size: 11.5px;
+    color: #64748b;
+    font-style: italic;
+    margin-bottom: 8px;
+}
+
+.keo-history-all-wrap {
+    margin-top: 6px;
+}
+
+.keo-history-all-list {
+    display: none;
+    list-style: none;
+    margin: 7px 0 0 0;
+    padding: 8px 10px;
+    background: #f8fafc;
+    border: 1px solid #e2e8f0;
+    border-radius: 6px;
+    gap: 4px;
+    flex-direction: column;
+}
+
+.keo-history-all-list.keo-open {
+    display: flex;
+}
+
+.keo-history-all-item {
+    display: flex;
+    align-items: flex-start;
+    gap: 6px;
+    font-size: 11.8px;
+    color: #334155;
+}
+
+.keo-history-all-item.is-unchecked {
+    color: #92400e;
+}
+
 .keo-toast {
     position: fixed;
     bottom: 24px;

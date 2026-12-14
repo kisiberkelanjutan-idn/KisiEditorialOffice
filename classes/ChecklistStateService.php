@@ -5,6 +5,7 @@ namespace APP\plugins\generic\kisiEditorialOffice\classes;
 use APP\plugins\generic\kisiEditorialOffice\classes\migration\KisiEditorialOfficeMigration;
 use APP\plugins\generic\kisiEditorialOffice\KisiEditorialOfficePlugin;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Schema;
 
 class ChecklistStateService
 {
@@ -63,7 +64,8 @@ class ChecklistStateService
             (string) $settings['enforcementMode']
         );
 
-        $history = $this->getRecordedHistory($contextId, $submissionId, $stageId);
+        $history = $this->getRecordedHistory($contextId, $submissionId, $stageId, $effectiveRoundId, $settings);
+        $previousItemNotes = self::extractPreviousItemNotes($history);
 
         return [
             'ok' => true,
@@ -81,6 +83,7 @@ class ChecklistStateService
             'auto_check' => $autoCheck,
             'readiness' => $readiness,
             'history' => $history,
+            'previous_item_notes' => $previousItemNotes,
         ];
     }
 
@@ -192,6 +195,84 @@ class ChecklistStateService
     }
 
     /**
+     * Save current checklist draft and append an immutable snapshot entry into `kisi_editorial_checklist_logs`
+     * (used when sending notes to authors via Discussion or archiving a manual review pass).
+     *
+     * @return array<string, mixed>
+     */
+    public function recordSnapshot(
+        int $contextId,
+        int $submissionId,
+        int $stageId,
+        int $reviewRoundId,
+        array $checkedMap,
+        string $editorNote,
+        int $userId,
+        string $eventType = 'sent_to_author',
+        ?int $targetDecision = null
+    ): array {
+        $allowedEvents = ['sent_to_author', 'manual_snapshot', 'decision'];
+        $cleanEvent = in_array($eventType, $allowedEvents, true) ? $eventType : 'manual_snapshot';
+
+        $saved = $this->saveDraft(
+            $contextId,
+            $submissionId,
+            $stageId,
+            $reviewRoundId,
+            $checkedMap,
+            $editorNote,
+            $userId,
+            $targetDecision
+        );
+
+        $effectiveRoundId = (int) ($saved['review_round_id'] ?? 0);
+        $sanitizedChecked = is_array($saved['checked'] ?? null) ? $saved['checked'] : [];
+        $trimmedEditorNote = (string) ($saved['editor_note'] ?? '');
+
+        $hasAnyContent = ($trimmedEditorNote !== '');
+        if (!$hasAnyContent) {
+            foreach ($sanitizedChecked as $entry) {
+                if (!empty($entry['checked']) || trim((string) ($entry['note'] ?? '')) !== '') {
+                    $hasAnyContent = true;
+                    break;
+                }
+            }
+        }
+
+        $logged = false;
+        if ($hasAnyContent) {
+            $checkedJson = json_encode($sanitizedChecked, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES) ?: '{}';
+            $logged = $this->insertHistoryLogRow(
+                $contextId,
+                $submissionId,
+                $stageId,
+                $effectiveRoundId,
+                0,
+                $targetDecision,
+                $cleanEvent,
+                $checkedJson,
+                $trimmedEditorNote,
+                $userId
+            );
+        }
+
+        $settings = $this->plugin->getEffectiveSettings($contextId);
+        $history = $this->getRecordedHistory($contextId, $submissionId, $stageId, $effectiveRoundId, $settings);
+
+        return [
+            'ok' => true,
+            'logged' => $logged,
+            'saved_at' => (string) ($saved['saved_at'] ?? date('c')),
+            'review_round_id' => $effectiveRoundId,
+            'checked' => $sanitizedChecked,
+            'editor_note' => $trimmedEditorNote,
+            'readiness' => $saved['readiness'] ?? [],
+            'history' => $history,
+            'previous_item_notes' => self::extractPreviousItemNotes($history),
+        ];
+    }
+
+    /**
      * Link active draft checklist (decision_id = 0) to a newly recorded OJS editorial decision.
      */
     public function linkDraftToRecordedDecision(
@@ -216,13 +297,84 @@ class ChecklistStateService
             return;
         }
 
+        $nowDb = date('Y-m-d H:i:s');
         DB::table(KisiEditorialOfficeMigration::TABLE_NAME)
             ->where('checklist_id', (int) $draft->checklist_id)
             ->update([
                 'decision_id' => $decisionId,
                 'target_decision' => $decisionType,
-                'updated_at' => date('Y-m-d H:i:s'),
+                'updated_at' => $nowDb,
             ]);
+
+        $this->insertHistoryLogRow(
+            $contextId,
+            $submissionId,
+            $stageId,
+            (int) ($draft->review_round_id ?? $effectiveRoundId),
+            $decisionId,
+            $decisionType,
+            'decision',
+            (string) ($draft->checked_items_json ?? '{}'),
+            (string) ($draft->editor_note ?? ''),
+            (int) ($draft->updated_by_user_id ?? 0)
+        );
+    }
+
+    private function insertHistoryLogRow(
+        int $contextId,
+        int $submissionId,
+        int $stageId,
+        int $reviewRoundId,
+        int $decisionId,
+        ?int $targetDecision,
+        string $eventType,
+        string $checkedJson,
+        string $editorNote,
+        int $userId
+    ): bool {
+        try {
+            if (!Schema::hasTable(KisiEditorialOfficeMigration::LOG_TABLE_NAME)) {
+                return false;
+            }
+
+            // Avoid duplicate rapid-click snapshot rows with identical payload within 20 seconds
+            $latest = DB::table(KisiEditorialOfficeMigration::LOG_TABLE_NAME)
+                ->where('context_id', $contextId)
+                ->where('submission_id', $submissionId)
+                ->where('stage_id', $stageId)
+                ->where('event_type', $eventType)
+                ->orderByDesc('log_id')
+                ->first();
+
+            if (
+                $latest
+                && (int) ($latest->decision_id ?? 0) === $decisionId
+                && (string) ($latest->checked_items_json ?? '') === $checkedJson
+                && (string) ($latest->editor_note ?? '') === $editorNote
+            ) {
+                $prevTs = strtotime((string) ($latest->created_at ?? ''));
+                if ($prevTs && (time() - $prevTs) <= 20) {
+                    return false;
+                }
+            }
+
+            DB::table(KisiEditorialOfficeMigration::LOG_TABLE_NAME)->insert([
+                'context_id' => $contextId,
+                'submission_id' => $submissionId,
+                'stage_id' => $stageId,
+                'review_round_id' => $reviewRoundId,
+                'decision_id' => $decisionId,
+                'target_decision' => $targetDecision,
+                'event_type' => $eventType,
+                'checked_items_json' => $checkedJson,
+                'editor_note' => $editorNote,
+                'created_by_user_id' => $userId,
+                'created_at' => date('Y-m-d H:i:s'),
+            ]);
+            return true;
+        } catch (\Throwable $e) {
+            return false;
+        }
     }
 
     private function findActiveDraft(int $contextId, int $submissionId, int $stageId, int $reviewRoundId)
@@ -281,42 +433,419 @@ class ChecklistStateService
     }
 
     /**
-     * Fetch previously recorded checklist snapshots linked to decisions for this submission & stage.
+     * Build structured per-item breakdown (title, tier, checked status, note) for a saved checklist snapshot.
+     * Pure static helper so it can be unit-tested offline without OJS DB bootstrap.
+     *
+     * @param array<string, mixed>             $checkedMap
+     * @param array<int, array<string, mixed>> $stageItems
+     * @return array<string, mixed>
+     */
+    public static function buildHistoryItemDetails(array $checkedMap, array $stageItems): array
+    {
+        $items = [];
+        $notedItems = [];
+        $checkedCount = 0;
+        $coreChecked = 0;
+        $coreTotal = 0;
+        $seenKeys = [];
+
+        foreach ($stageItems as $it) {
+            $key = (string) ($it['key'] ?? '');
+            if ($key === '') {
+                continue;
+            }
+            $seenKeys[$key] = true;
+            $tier = (string) ($it['tier'] ?? ChecklistPresetProvider::TIER_CORE);
+            $title = (string) ($it['title'] ?? $key);
+            $entry = isset($checkedMap[$key]) && is_array($checkedMap[$key]) ? $checkedMap[$key] : [];
+            $isChecked = !empty($entry['checked']);
+            $note = trim((string) ($entry['note'] ?? ''));
+
+            if ($tier !== ChecklistPresetProvider::TIER_RECOMMENDED) {
+                $coreTotal++;
+                if ($isChecked) {
+                    $coreChecked++;
+                }
+            }
+            if ($isChecked) {
+                $checkedCount++;
+            }
+
+            $detail = [
+                'key' => $key,
+                'title' => $title,
+                'tier' => $tier,
+                'checked' => $isChecked,
+                'note' => $note,
+            ];
+            $items[] = $detail;
+            if ($note !== '') {
+                $notedItems[] = $detail;
+            }
+        }
+
+        // Preserve any archived custom/legacy item keys that still carry notes or checks
+        foreach ($checkedMap as $k => $entry) {
+            $key = (string) $k;
+            if (isset($seenKeys[$key]) || !is_array($entry)) {
+                continue;
+            }
+            $isChecked = !empty($entry['checked']);
+            $note = trim((string) ($entry['note'] ?? ''));
+            if (!$isChecked && $note === '') {
+                continue;
+            }
+            if ($isChecked) {
+                $checkedCount++;
+            }
+            $detail = [
+                'key' => $key,
+                'title' => $key,
+                'tier' => ChecklistPresetProvider::TIER_CORE,
+                'checked' => $isChecked,
+                'note' => $note,
+            ];
+            $items[] = $detail;
+            if ($note !== '') {
+                $notedItems[] = $detail;
+            }
+        }
+
+        return [
+            'checked_count' => $checkedCount,
+            'total_items' => count($items),
+            'core_checked' => $coreChecked,
+            'core_total' => $coreTotal,
+            'noted_count' => count($notedItems),
+            'items' => $items,
+            'noted_items' => $notedItems,
+        ];
+    }
+
+    /**
+     * Resolve a clear Indonesian editorial label for a history snapshot's event or OJS Decision type.
+     */
+    public static function resolveDecisionLabel(?int $decisionType, string $eventType = '', ?array $decisionMap = null): string
+    {
+        if ($decisionType !== null && $decisionType > 0) {
+            $map = $decisionMap ?? ChecklistPresetProvider::resolveDecisionConstantsMap();
+            $labelsByCode = [
+                (int) $map['EXTERNAL_REVIEW'] => 'Keputusan: Kirim ke Review',
+                (int) $map['PENDING_REVISIONS'] => 'Keputusan: Minta Revisi',
+                (int) $map['RESUBMIT'] => 'Keputusan: Kirim Ulang untuk Review',
+                (int) $map['ACCEPT'] => 'Keputusan: Terima Naskah',
+                (int) $map['SEND_TO_PRODUCTION'] => 'Keputusan: Kirim ke Produksi',
+                (int) $map['DECLINE'] => 'Keputusan: Tolak Naskah',
+                (int) $map['INITIAL_DECLINE'] => 'Keputusan: Tolak Awal (Desk Reject)',
+                (int) $map['SKIP_EXTERNAL_REVIEW'] => 'Keputusan: Terima & Lewati Review',
+                (int) $map['NEW_EXTERNAL_ROUND'] => 'Keputusan: Putaran Review Baru',
+            ];
+            if (isset($labelsByCode[$decisionType])) {
+                return $labelsByCode[$decisionType];
+            }
+            return 'Keputusan Editorial #' . $decisionType;
+        }
+
+        if ($eventType === 'sent_to_author') {
+            return 'Dikirim ke Penulis (Discussion)';
+        }
+        if ($eventType === 'stage_draft') {
+            return 'Ceklist Tahap/Putaran Sebelumnya';
+        }
+        if ($eventType === 'decision') {
+            return 'Keputusan Editorial';
+        }
+        return 'Riwayat Ceklist Tersimpan';
+    }
+
+    /**
+     * Extract the most recent historical note per checklist item key (from newest-first history entries)
+     * so each checklist item card can display what was previously flagged right inline.
+     *
+     * @param array<int, array<string, mixed>> $history
+     * @return array<string, array<string, mixed>>
+     */
+    public static function extractPreviousItemNotes(array $history): array
+    {
+        $out = [];
+        foreach ($history as $h) {
+            $noted = isset($h['noted_items']) && is_array($h['noted_items']) ? $h['noted_items'] : [];
+            foreach ($noted as $it) {
+                $key = (string) ($it['key'] ?? '');
+                $note = trim((string) ($it['note'] ?? ''));
+                if ($key === '' || $note === '' || isset($out[$key])) {
+                    continue;
+                }
+                $out[$key] = [
+                    'note' => $note,
+                    'checked' => !empty($it['checked']),
+                    'stage_label' => (string) ($h['stage_label'] ?? ''),
+                    'event_label' => (string) ($h['event_label'] ?? ''),
+                    'editor_name' => (string) ($h['editor_name'] ?? ''),
+                    'updated_at' => (string) ($h['updated_at'] ?? ''),
+                ];
+            }
+        }
+        return $out;
+    }
+
+    /**
+     * Fetch comprehensive previous checklist snapshots across Submission & Review stages for this submission:
+     * combines permanent snapshot logs (`kisi_editorial_checklist_logs`), decision-linked snapshots,
+     * and earlier-stage/earlier-round saved checklists so editors always see prior flagged items directly.
      *
      * @return array<int, array<string, mixed>>
      */
-    private function getRecordedHistory(int $contextId, int $submissionId, int $stageId): array
-    {
-        $rows = DB::table(KisiEditorialOfficeMigration::TABLE_NAME)
-            ->where('context_id', $contextId)
-            ->where('submission_id', $submissionId)
-            ->where('stage_id', $stageId)
-            ->where('decision_id', '>', 0)
-            ->orderByDesc('checklist_id')
-            ->limit(5)
-            ->get();
+    private function getRecordedHistory(
+        int $contextId,
+        int $submissionId,
+        int $activeStageId,
+        int $activeRoundId = 0,
+        array $settings = []
+    ): array {
+        if (empty($settings)) {
+            $settings = $this->plugin->getEffectiveSettings($contextId);
+        }
+        $itemsByStage = [
+            ChecklistPresetProvider::STAGE_SUBMISSION => ChecklistPresetProvider::getItemsForStage(ChecklistPresetProvider::STAGE_SUBMISSION, $settings),
+            ChecklistPresetProvider::STAGE_REVIEW => ChecklistPresetProvider::getItemsForStage(ChecklistPresetProvider::STAGE_REVIEW, $settings),
+        ];
 
-        $out = [];
-        foreach ($rows as $r) {
-            $checked = json_decode((string) ($r->checked_items_json ?? ''), true);
-            $checkedCount = 0;
-            if (is_array($checked)) {
-                foreach ($checked as $entry) {
-                    if (!empty($entry['checked'])) {
-                        $checkedCount++;
+        $rawEntries = [];
+        $loggedDecisionIds = [];
+        $userIds = [];
+        $roundIds = [];
+
+        // 1. Permanent snapshot logs (sent_to_author, manual_snapshot, decision)
+        try {
+            if (Schema::hasTable(KisiEditorialOfficeMigration::LOG_TABLE_NAME)) {
+                $logRows = DB::table(KisiEditorialOfficeMigration::LOG_TABLE_NAME)
+                    ->where('context_id', $contextId)
+                    ->where('submission_id', $submissionId)
+                    ->orderByDesc('log_id')
+                    ->limit(15)
+                    ->get();
+
+                foreach ($logRows as $lr) {
+                    $decId = (int) ($lr->decision_id ?? 0);
+                    if ($decId > 0) {
+                        $loggedDecisionIds[$decId] = true;
                     }
+                    $uid = (int) ($lr->created_by_user_id ?? 0);
+                    if ($uid > 0) {
+                        $userIds[$uid] = true;
+                    }
+                    $rid = (int) ($lr->review_round_id ?? 0);
+                    if ($rid > 0) {
+                        $roundIds[$rid] = true;
+                    }
+                    $rawEntries[] = [
+                        'id' => 'log_' . (int) $lr->log_id,
+                        'sort_ts' => strtotime((string) ($lr->created_at ?? '')) ?: 0,
+                        'sort_seq' => (int) $lr->log_id,
+                        'source' => 'log',
+                        'event_type' => (string) ($lr->event_type ?? 'manual_snapshot'),
+                        'stage_id' => (int) ($lr->stage_id ?? ChecklistPresetProvider::STAGE_SUBMISSION),
+                        'review_round_id' => $rid,
+                        'decision_id' => $decId,
+                        'target_decision' => $lr->target_decision !== null ? (int) $lr->target_decision : null,
+                        'checked_items_json' => (string) ($lr->checked_items_json ?? ''),
+                        'editor_note' => (string) ($lr->editor_note ?? ''),
+                        'user_id' => $uid,
+                        'updated_at' => (string) ($lr->created_at ?? ''),
+                    ];
                 }
             }
-            $out[] = [
-                'decision_id' => (int) $r->decision_id,
+        } catch (\Throwable $e) {
+            // Gracefully fall back to main checklist table if log table is unavailable
+        }
+
+        // 2. Decision-linked snapshots & prior-stage / prior-round drafts from main table (supports all existing data!)
+        $tableRows = DB::table(KisiEditorialOfficeMigration::TABLE_NAME)
+            ->where('context_id', $contextId)
+            ->where('submission_id', $submissionId)
+            ->orderByDesc('updated_at')
+            ->orderByDesc('checklist_id')
+            ->limit(20)
+            ->get();
+
+        foreach ($tableRows as $r) {
+            $decId = (int) ($r->decision_id ?? 0);
+            $rStage = (int) ($r->stage_id ?? ChecklistPresetProvider::STAGE_SUBMISSION);
+            $rRound = (int) ($r->review_round_id ?? 0);
+
+            if ($decId > 0 && isset($loggedDecisionIds[$decId])) {
+                continue;
+            }
+            // Skip the currently active editable draft of the active stage+round (already displayed in the main form)
+            $isCurrentActiveDraft = ($decId === 0)
+                && ($rStage === $activeStageId)
+                && ($rStage !== ChecklistPresetProvider::STAGE_REVIEW || $rRound === $activeRoundId || ($activeRoundId > 0 && $rRound === 0));
+            if ($isCurrentActiveDraft) {
+                continue;
+            }
+
+            $uid = (int) ($r->updated_by_user_id ?? 0);
+            if ($uid > 0) {
+                $userIds[$uid] = true;
+            }
+            if ($rRound > 0) {
+                $roundIds[$rRound] = true;
+            }
+
+            $rawEntries[] = [
+                'id' => 'chk_' . (int) $r->checklist_id,
+                'sort_ts' => strtotime((string) ($r->updated_at ?? '')) ?: 0,
+                'sort_seq' => (int) $r->checklist_id,
+                'source' => $decId > 0 ? 'decision' : 'stage_draft',
+                'event_type' => $decId > 0 ? 'decision' : 'stage_draft',
+                'stage_id' => $rStage,
+                'review_round_id' => $rRound,
+                'decision_id' => $decId,
                 'target_decision' => $r->target_decision !== null ? (int) $r->target_decision : null,
-                'review_round_id' => (int) $r->review_round_id,
-                'checked_count' => $checkedCount,
+                'checked_items_json' => (string) ($r->checked_items_json ?? ''),
                 'editor_note' => (string) ($r->editor_note ?? ''),
+                'user_id' => $uid,
                 'updated_at' => (string) ($r->updated_at ?? ''),
             ];
         }
 
+        usort($rawEntries, static function (array $a, array $b): int {
+            if ($b['sort_ts'] !== $a['sort_ts']) {
+                return $b['sort_ts'] <=> $a['sort_ts'];
+            }
+            return $b['sort_seq'] <=> $a['sort_seq'];
+        });
+
+        $editorNames = $this->resolveUserDisplayNames(array_keys($userIds));
+        $roundNumbers = $this->resolveReviewRoundNumbers(array_keys($roundIds));
+        $decisionMap = ChecklistPresetProvider::resolveDecisionConstantsMap();
+
+        $out = [];
+        foreach ($rawEntries as $entry) {
+            $decoded = json_decode((string) $entry['checked_items_json'], true);
+            $checkedMap = is_array($decoded) ? $decoded : [];
+            $stgId = (int) $entry['stage_id'];
+            $stgItems = $itemsByStage[$stgId] ?? $itemsByStage[ChecklistPresetProvider::STAGE_SUBMISSION];
+            $details = self::buildHistoryItemDetails($checkedMap, $stgItems);
+            $noteStr = trim((string) $entry['editor_note']);
+
+            // Skip completely empty prior-stage drafts that have zero checks and zero notes
+            if ($entry['source'] === 'stage_draft' && $details['checked_count'] === 0 && $details['noted_count'] === 0 && $noteStr === '') {
+                continue;
+            }
+
+            $rRoundId = (int) $entry['review_round_id'];
+            $roundNum = $roundNumbers[$rRoundId] ?? 0;
+            $stageLabel = ($stgId === ChecklistPresetProvider::STAGE_REVIEW)
+                ? ('Step Review' . ($roundNum > 0 ? (' · Putaran ' . $roundNum) : ''))
+                : 'Step Submission';
+
+            $out[] = [
+                'id' => (string) $entry['id'],
+                'source' => (string) $entry['source'],
+                'event_type' => (string) $entry['event_type'],
+                'event_label' => self::resolveDecisionLabel($entry['target_decision'], (string) $entry['event_type'], $decisionMap),
+                'stage_id' => $stgId,
+                'stage_label' => $stageLabel,
+                'review_round_id' => $rRoundId,
+                'review_round_number' => $roundNum,
+                'decision_id' => (int) $entry['decision_id'],
+                'target_decision' => $entry['target_decision'],
+                'editor_name' => $editorNames[(int) $entry['user_id']] ?? '',
+                'checked_count' => $details['checked_count'],
+                'total_items' => $details['total_items'],
+                'core_checked' => $details['core_checked'],
+                'core_total' => $details['core_total'],
+                'noted_count' => $details['noted_count'],
+                'items' => $details['items'],
+                'noted_items' => $details['noted_items'],
+                'editor_note' => $noteStr,
+                'updated_at' => (string) $entry['updated_at'],
+            ];
+
+            if (count($out) >= 12) {
+                break;
+            }
+        }
+
+        return $out;
+    }
+
+    /**
+     * @param array<int, int> $userIds
+     * @return array<int, string>
+     */
+    private function resolveUserDisplayNames(array $userIds): array
+    {
+        $ids = array_values(array_unique(array_filter(array_map('intval', $userIds), static fn (int $id): bool => $id > 0)));
+        if (empty($ids)) {
+            return [];
+        }
+        $names = [];
+        try {
+            if (Schema::hasTable('user_settings')) {
+                $rows = DB::table('user_settings')
+                    ->whereIn('user_id', $ids)
+                    ->whereIn('setting_name', ['givenName', 'familyName'])
+                    ->get();
+                $parts = [];
+                foreach ($rows as $row) {
+                    $uid = (int) ($row->user_id ?? 0);
+                    $sn = (string) ($row->setting_name ?? '');
+                    $sv = trim((string) ($row->setting_value ?? ''));
+                    if ($uid > 0 && $sv !== '' && empty($parts[$uid][$sn])) {
+                        $parts[$uid][$sn] = $sv;
+                    }
+                }
+                foreach ($parts as $uid => $p) {
+                    $full = trim(((string) ($p['givenName'] ?? '')) . ' ' . ((string) ($p['familyName'] ?? '')));
+                    if ($full !== '') {
+                        $names[$uid] = $full;
+                    }
+                }
+            }
+            $missing = array_diff($ids, array_keys($names));
+            if (!empty($missing) && Schema::hasTable('users')) {
+                $uRows = DB::table('users')->whereIn('user_id', $missing)->select(['user_id', 'username'])->get();
+                foreach ($uRows as $ur) {
+                    $uid = (int) ($ur->user_id ?? 0);
+                    $un = trim((string) ($ur->username ?? ''));
+                    if ($uid > 0 && $un !== '') {
+                        $names[$uid] = $un;
+                    }
+                }
+            }
+        } catch (\Throwable $e) {
+            // Non-fatal
+        }
+        return $names;
+    }
+
+    /**
+     * @param array<int, int> $roundIds
+     * @return array<int, int>
+     */
+    private function resolveReviewRoundNumbers(array $roundIds): array
+    {
+        $ids = array_values(array_unique(array_filter(array_map('intval', $roundIds), static fn (int $id): bool => $id > 0)));
+        if (empty($ids)) {
+            return [];
+        }
+        $out = [];
+        try {
+            if (Schema::hasTable('review_rounds')) {
+                $rows = DB::table('review_rounds')
+                    ->whereIn('review_round_id', $ids)
+                    ->select(['review_round_id', 'round'])
+                    ->get();
+                foreach ($rows as $row) {
+                    $out[(int) $row->review_round_id] = (int) ($row->round ?? 0);
+                }
+            }
+        } catch (\Throwable $e) {
+            // Non-fatal
+        }
         return $out;
     }
 }

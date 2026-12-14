@@ -297,6 +297,77 @@ assertTrue(
     'Checklist history persistence table, recordSnapshot endpoint, inline prior-note callouts, and expandable history panel are fully wired'
 );
 
+// 7. Cross-editor shared history visibility, handover archiving & authorship preservation
+$existingByEditorA = [
+    'sub_scope' => [
+        'checked' => true,
+        'note' => 'Catatan asli dari Editor A',
+        'updated_by' => 101,
+        'updated_at' => '2026-12-10T09:00:00+08:00',
+    ],
+    'sub_similarity' => [
+        'checked' => false,
+        'note' => 'Similarity 22% (Editor A)',
+        'updated_by' => 101,
+        'updated_at' => '2026-12-10T09:05:00+08:00',
+    ],
+];
+$incomingByEditorB = [
+    'sub_scope' => [
+        'checked' => true,
+        'note' => 'Catatan asli dari Editor A',
+    ],
+    'sub_similarity' => [
+        'checked' => true,
+        'note' => 'Sudah direvisi, similarity turun ke 14% (Editor B)',
+    ],
+];
+$mergedAuthorship = ChecklistStateService::mergeCheckedItemsPreservingAuthorship(
+    $incomingByEditorB,
+    $existingByEditorA,
+    $subItems,
+    202,
+    '2026-12-14T12:00:00+08:00'
+);
+assertTrue(
+    $mergedAuthorship['sub_scope']['updated_by'] === 101
+        && $mergedAuthorship['sub_scope']['updated_at'] === '2026-12-10T09:00:00+08:00'
+        && $mergedAuthorship['sub_similarity']['updated_by'] === 202
+        && $mergedAuthorship['sub_similarity']['updated_at'] === '2026-12-14T12:00:00+08:00'
+        && $mergedAuthorship['sub_similarity']['checked'] === true,
+    'mergeCheckedItemsPreservingAuthorship keeps prior editor authorship on untouched items and updates only modified items'
+);
+
+assertTrue(
+    ChecklistStateService::hasMeaningfulChecklistContent([], '') === false
+        && ChecklistStateService::hasMeaningfulChecklistContent([], 'Catatan editor') === true
+        && ChecklistStateService::hasMeaningfulChecklistContent(['sub_scope' => ['checked' => true, 'note' => '']], '') === true
+        && ChecklistStateService::hasMeaningfulChecklistContent(['sub_scope' => ['checked' => false, 'note' => 'Perlu perbaikan']], '') === true
+        && ChecklistStateService::resolveDecisionLabel(null, 'editor_handover', $dMap) === 'Pemeriksaan Editor Sebelumnya',
+    'hasMeaningfulChecklistContent and editor_handover decision label work accurately for multi-editor collaboration'
+);
+
+assertTrue(
+    strpos($pluginSrc, 'ROLE_ID_ASSISTANT') !== false
+        && strpos($pluginSrc, 'ROLE_ID_AUTHOR') === false
+        && strpos($handlerSrc, 'ROLE_ID_ASSISTANT') !== false
+        && strpos($handlerSrc, 'canUserAccessSubmissionChecklist') !== false
+        && strpos($serviceSrc, 'editor_handover') !== false
+        && strpos($serviceSrc, 'isUserAuthorOnlyOnSubmission') !== false
+        && strpos($serviceSrc, 'last_updated_by_name') !== false
+        && strpos($serviceSrc, 'item_editor_names') !== false
+        && strpos($serviceSrc, 'preferredPublicName') !== false
+        && strpos($jsSrc, 'keo-collab-strip') !== false
+        && strpos($jsSrc, 'keo-refresh-btn') !== false
+        && strpos($jsSrc, 'keo-item-author-meta') !== false
+        && strpos($jsSrc, 'prevItem.editor_name') !== false
+        && strpos($jsSrc, 'keo-hist-badge-editor') !== false
+        && strpos($jsSrc, 'dashboard\\/mySubmissions') !== false
+        && strpos($cssSrc, '.keo-collab-strip') !== false
+        && strpos($cssSrc, '.keo-hist-badge-handover') !== false,
+    'Cross-editor shared history access (including Editorial Assistant), author-only guard, automatic handover archive, and collaborator attribution UI are fully wired'
+);
+
 if ($failures > 0) {
     fwrite(STDERR, "\nTotal test failures: {$failures}\n");
     exit(1);

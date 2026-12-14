@@ -164,8 +164,9 @@
         var path = window.location.pathname || '';
         var search = window.location.search || '';
 
-        // Strictly show only in Step Submission & Step Review inside the Editorial Workflow modal/view (not /decision/record or other pages)
-        if (/\/decision\/record\//i.test(path)) {
+        // Strictly show only in Step Submission & Step Review inside the Editorial Workflow modal/view
+        // (never on decision/record, author mySubmissions, authorDashboard, or reviewer reviewAssignments pages)
+        if (/\/(?:decision\/record\/|authorDashboard|dashboard\/mySubmissions|dashboard\/reviewAssignments)/i.test(path)) {
             return {
                 submissionId: 0,
                 stageId: 0,
@@ -217,18 +218,21 @@
         return false;
     }
 
-    function fetchChecklistState(ctx) {
+    function fetchChecklistState(ctx, showFeedback) {
         var url = buildUrl('getState', {
             submissionId: ctx.submissionId,
             stageId: ctx.stageId,
             reviewRoundId: ctx.reviewRoundId
         });
 
-        fetch(url, { credentials: 'same-origin' })
+        return fetch(url, { credentials: 'same-origin', cache: 'no-store' })
             .then(function (r) { return r.json(); })
             .then(function (data) {
                 if (!data || !data.ok) {
-                    return;
+                    if (showFeedback) {
+                        showToast((data && data.error) ? data.error : 'Gagal memuat ulang data ceklist.');
+                    }
+                    return null;
                 }
                 if (data.stage_id) {
                     state.stageId = Number(data.stage_id);
@@ -238,8 +242,17 @@
                 state.saveDirty = false;
                 initSyncedBlockBaseline();
                 renderUi();
+                if (showFeedback) {
+                    showToast('🔄 Ceklist & riwayat terbaru dari tim editor berhasil dimuat.');
+                }
+                return data;
             })
-            .catch(function () {});
+            .catch(function () {
+                if (showFeedback) {
+                    showToast('Gagal memuat ulang ceklist karena gangguan jaringan.');
+                }
+                return null;
+            });
     }
 
     function setSaveStatus(mode, text) {
@@ -372,9 +385,31 @@
                         state.reviewRoundId = Number(res.review_round_id);
                     }
                     state.data.checked = res.checked || state.data.checked;
+                    if (res.item_editor_names && typeof res.item_editor_names === 'object') {
+                        state.data.item_editor_names = res.item_editor_names;
+                    }
+                    if (res.last_updated_by_id) {
+                        state.data.last_updated_by_id = Number(res.last_updated_by_id);
+                    }
+                    if (typeof res.last_updated_by_name === 'string') {
+                        state.data.last_updated_by_name = res.last_updated_by_name;
+                    }
                     state.data.readiness = res.readiness || state.data.readiness;
                     state.data.updated_at = res.saved_at || state.data.updated_at;
+                    if (Array.isArray(res.history)) {
+                        state.data.history = res.history;
+                    }
+                    if (res.previous_item_notes && typeof res.previous_item_notes === 'object') {
+                        state.data.previous_item_notes = res.previous_item_notes;
+                    }
                     updateReadinessBadges();
+                    updateCollabStripDom();
+                    if (res.handover_archived || Array.isArray(res.history)) {
+                        refreshHistorySectionDom();
+                    }
+                    if (res.handover_archived) {
+                        showToast('👥 Versi ceklist editor sebelumnya otomatis diarsipkan ke Riwayat Ceklist.');
+                    }
                     setSaveStatus('saved', '✓ Tersimpan');
                 } else {
                     state.saveDirty = true;
@@ -495,6 +530,15 @@
                         state.reviewRoundId = Number(res.review_round_id);
                     }
                     state.data.checked = res.checked || state.data.checked;
+                    if (res.item_editor_names && typeof res.item_editor_names === 'object') {
+                        state.data.item_editor_names = res.item_editor_names;
+                    }
+                    if (res.last_updated_by_id) {
+                        state.data.last_updated_by_id = Number(res.last_updated_by_id);
+                    }
+                    if (typeof res.last_updated_by_name === 'string') {
+                        state.data.last_updated_by_name = res.last_updated_by_name;
+                    }
                     state.data.readiness = res.readiness || state.data.readiness;
                     state.data.updated_at = res.saved_at || state.data.updated_at;
                     if (Array.isArray(res.history)) {
@@ -504,6 +548,7 @@
                         state.data.previous_item_notes = res.previous_item_notes;
                     }
                     updateReadinessBadges();
+                    updateCollabStripDom();
                     refreshHistorySectionDom();
                     setSaveStatus('saved', '✓ Riwayat tersimpan');
                     if (showNotice) {
@@ -526,15 +571,53 @@
             });
     }
 
+    function buildCollabStripHtml(data) {
+        var lastByName = String((data && data.last_updated_by_name) || '').trim();
+        var lastById = Number((data && data.last_updated_by_id) || 0);
+        var currentUid = Number((data && data.current_user_id) || 0);
+        var whenTxt = formatHistoryDate(data && data.updated_at);
+        if (!lastByName && !whenTxt) {
+            return '';
+        }
+        var isColleague = (lastById > 0 && currentUid > 0 && lastById !== currentUid);
+        var html = '<div class="keo-collab-strip' + (isColleague ? ' keo-collab-colleague' : '') + '">';
+        html += '<span>' + (isColleague ? '👥' : '👤') + ' Terakhir diperbarui oleh <strong>' + escapeHtml(lastByName || 'Tim Editor') + '</strong>' + (whenTxt ? (' &middot; ' + escapeHtml(whenTxt)) : '') + '</span>';
+        html += '<span class="keo-collab-tag">Dibagikan ke seluruh tim editor</span>';
+        html += '</div>';
+        return html;
+    }
+
+    function updateCollabStripDom() {
+        var el = document.getElementById('keo-collab-strip-wrap');
+        if (!el || !state.data) {
+            return;
+        }
+        var html = buildCollabStripHtml(state.data);
+        el.innerHTML = html;
+        el.style.display = html ? 'block' : 'none';
+    }
+
     function buildHistorySectionHtml(data) {
         var history = Array.isArray(data && data.history) ? data.history : [];
+        var lastByName = String((data && data.last_updated_by_name) || '').trim();
+        var lastById = Number((data && data.last_updated_by_id) || 0);
+        var currentUid = Number((data && data.current_user_id) || 0);
+        var isColleagueActive = (lastById > 0 && currentUid > 0 && lastById !== currentUid);
+
         if (history.length === 0) {
-            return '';
+            if (!isColleagueActive) {
+                return '';
+            }
+            var whenColleague = formatHistoryDate(data && data.updated_at);
+            return '<div class="keo-history-header">' +
+                '<div class="keo-history-header-title"><strong>🕘 Riwayat Ceklist Bersama Tim Editor</strong></div>' +
+                '<div class="keo-history-shared-note">👥 Ceklist aktif di atas terakhir diisi oleh <strong>' + escapeHtml(lastByName || 'Editor sebelumnya') + '</strong>' + (whenColleague ? (' (' + escapeHtml(whenColleague) + ')') : '') + '. Jika Anda memperbarui ceklist ini, versi dari editor sebelumnya akan otomatis diarsipkan di bagian Riwayat ini agar tetap dapat dilihat seluruh tim editor.</div>' +
+                '</div>';
         }
 
         var out = '<div class="keo-history-header">';
-        out += '<div class="keo-history-header-title"><strong>🕘 Riwayat Ceklist Sebelumnya</strong> <span class="keo-badge keo-badge-std">' + history.length + ' catatan</span></div>';
-        out += '<div class="keo-history-header-sub">Lihat langsung butir yang sebelumnya diberi catatan tanpa perlu membuka kolom Discussion.</div>';
+        out += '<div class="keo-history-header-title"><strong>🕘 Riwayat Ceklist Sebelumnya</strong> <span class="keo-badge keo-badge-std">' + history.length + ' catatan</span> <span class="keo-badge keo-hist-badge-shared">👥 Terbuka bagi seluruh editor</span></div>';
+        out += '<div class="keo-history-header-sub">Seluruh editor yang bertugas pada naskah ini dapat melihat langsung butir yang sebelumnya diberi catatan tanpa perlu membuka kolom Discussion.</div>';
         out += '</div>';
 
         out += '<div class="keo-history-list">';
@@ -543,10 +626,14 @@
             var eventType = String(h.event_type || '');
             var eventIcon = eventType === 'sent_to_author'
                 ? '✉️'
-                : (eventType === 'decision' ? '⚖️' : (eventType === 'stage_draft' ? '📋' : '📌'));
+                : (eventType === 'decision'
+                    ? '⚖️'
+                    : (eventType === 'editor_handover' ? '👥' : (eventType === 'stage_draft' ? '📋' : '📌')));
             var eventBadgeCls = eventType === 'sent_to_author'
                 ? 'keo-hist-badge-sent'
-                : (eventType === 'decision' ? 'keo-hist-badge-decision' : 'keo-hist-badge-stage');
+                : (eventType === 'decision'
+                    ? 'keo-hist-badge-decision'
+                    : (eventType === 'editor_handover' ? 'keo-hist-badge-handover' : 'keo-hist-badge-stage'));
             var notedItems = Array.isArray(h.noted_items) ? h.noted_items : [];
             var allItems = Array.isArray(h.items) ? h.items : [];
             var coreChecked = Number(h.core_checked || 0);
@@ -560,6 +647,9 @@
             out += '<div class="keo-history-meta-left">';
             out += '<span class="keo-badge ' + eventBadgeCls + '">' + eventIcon + ' ' + escapeHtml(h.event_label || 'Riwayat Ceklist') + '</span>';
             out += '<span class="keo-badge keo-badge-std">' + escapeHtml(h.stage_label || '') + '</span>';
+            if (editorName) {
+                out += '<span class="keo-badge keo-hist-badge-editor">👤 ' + escapeHtml(editorName) + '</span>';
+            }
             if (coreTotal > 0) {
                 out += '<span class="keo-badge ' + (coreChecked >= coreTotal ? 'keo-badge-ok' : 'keo-badge-warn') + '">CORE ' + coreChecked + '/' + coreTotal + '</span>';
             }
@@ -570,9 +660,6 @@
             out += '<div class="keo-history-meta-right">';
             if (formattedDate) {
                 out += '<span>' + escapeHtml(formattedDate) + '</span>';
-            }
-            if (editorName) {
-                out += '<span>&middot; ' + escapeHtml(editorName) + '</span>';
             }
             out += '<span class="keo-history-chevron">' + (isOpen ? '▾' : '▸') + '</span>';
             out += '</div>';
@@ -690,6 +777,8 @@
         var items = Array.isArray(data.items) ? data.items : [];
         var checkedMap = data.checked || {};
         var prevNotesMap = data.previous_item_notes || {};
+        var itemEditorNames = data.item_editor_names || {};
+        var currentUid = Number(data.current_user_id || 0);
         var auto = data.auto_check || {};
         var readiness = data.readiness || {};
         var history = Array.isArray(data.history) ? data.history : [];
@@ -726,6 +815,8 @@
         html += '</div>';
         html += '</div>';
         html += '<div class="keo-progress-track keo-progress-track-light"><div class="keo-progress-fill" id="keo-strip-progress-fill" style="width:' + corePct + '%;"></div></div>';
+        var collabHtml = buildCollabStripHtml(data);
+        html += '<div id="keo-collab-strip-wrap" style="' + (collabHtml ? 'display:block;' : 'display:none;') + '">' + collabHtml + '</div>';
         html += '</div>';
 
         // Auto-check signals & category template guidance
@@ -758,6 +849,9 @@
                 var noteVal = String(entry.note || '');
                 var prevItem = prevNotesMap[key] || null;
                 var prevNoteText = prevItem && prevItem.note ? String(prevItem.note).trim() : '';
+                var itemEditorId = Number(entry.updated_by || 0);
+                var itemEditorName = String(itemEditorNames[key] || '').trim();
+                var itemUpdatedAt = formatHistoryDate(entry.updated_at);
                 out += '<div class="keo-item-card' + (isChecked ? ' keo-item-checked' : '') + '" data-keo-item="' + escapeHtml(key) + '">';
                 out += '<div class="keo-item-row">';
                 out += '<input type="checkbox" id="keo-chk-' + escapeHtml(key) + '" data-keo-chk="' + escapeHtml(key) + '"' + (isChecked ? ' checked' : '') + ' />';
@@ -766,9 +860,12 @@
                 if (it.description) {
                     out += '<div class="keo-item-desc">' + escapeHtml(it.description) + '</div>';
                 }
+                if ((isChecked || noteVal.trim() !== '') && itemEditorName !== '' && itemEditorId > 0 && currentUid > 0 && itemEditorId !== currentUid) {
+                    out += '<div class="keo-item-author-meta">✍️ Diisi oleh <strong>' + escapeHtml(itemEditorName) + '</strong>' + (itemUpdatedAt ? (' &middot; ' + escapeHtml(itemUpdatedAt)) : '') + '</div>';
+                }
                 if (prevNoteText !== '') {
                     var prevWhen = formatHistoryDate(prevItem.updated_at);
-                    var prevMeta = [prevItem.stage_label || '', prevWhen].filter(Boolean).join(' · ');
+                    var prevMeta = [prevItem.stage_label || '', prevItem.editor_name || '', prevWhen].filter(Boolean).join(' · ');
                     if (noteVal.trim() !== prevNoteText) {
                         out += '<div class="keo-prev-item-note">';
                         out += '<span class="keo-prev-item-note-label">🕘 Catatan sebelumnya' + (prevMeta ? (' (' + escapeHtml(prevMeta) + ')') : '') + ':</span> ';
@@ -1253,6 +1350,7 @@
             '</div>' +
             '<div class="keo-inline-header-actions">' +
             '<span id="keo-core-header-badge" class="keo-pill-badge">CORE ' + coreChecked + '/' + coreTotal + ' (' + corePct + '%)</span>' +
+            '<button type="button" class="keo-btn-mini keo-header-toggle-btn" id="keo-refresh-btn" title="Muat ulang catatan &amp; riwayat terbaru dari editor lain">🔄 Segarkan</button>' +
             '<button type="button" class="keo-btn-mini keo-header-toggle-btn" id="keo-toggle-inline">' +
             (state.inlineCollapsed ? 'Tampilkan Ceklist' : 'Sembunyikan') +
             '</button>' +
@@ -1272,6 +1370,25 @@
                 ev.stopPropagation();
             }, false);
         });
+
+        var refreshBtn = header.querySelector('#keo-refresh-btn');
+        if (refreshBtn) {
+            refreshBtn.addEventListener('click', function () {
+                if (state.submissionId <= 0 || !state.stageId) {
+                    return;
+                }
+                refreshBtn.disabled = true;
+                flushPendingSave().finally(function () {
+                    fetchChecklistState({
+                        submissionId: state.submissionId,
+                        stageId: state.stageId,
+                        reviewRoundId: state.reviewRoundId
+                    }, true).finally(function () {
+                        refreshBtn.disabled = false;
+                    });
+                });
+            });
+        }
 
         var toggleBtn = header.querySelector('#keo-toggle-inline');
         if (toggleBtn) {

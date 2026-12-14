@@ -25,6 +25,7 @@ class KisiEditorialOfficeHandler extends Handler
             Role::ROLE_ID_SITE_ADMIN,
             Role::ROLE_ID_MANAGER,
             Role::ROLE_ID_SUB_EDITOR,
+            Role::ROLE_ID_ASSISTANT,
         ];
         $this->addRoleAssignment($allowedRoles, [
             'getState',
@@ -40,6 +41,7 @@ class KisiEditorialOfficeHandler extends Handler
             Role::ROLE_ID_SITE_ADMIN,
             Role::ROLE_ID_MANAGER,
             Role::ROLE_ID_SUB_EDITOR,
+            Role::ROLE_ID_ASSISTANT,
         ];
         $this->addPolicy(new ContextAccessPolicy($request, $roleAssignments));
         $this->addPolicy(new RoleBasedHandlerOperationPolicy(
@@ -54,7 +56,8 @@ class KisiEditorialOfficeHandler extends Handler
     public function getState($args, $request): void
     {
         $context = $request->getContext();
-        if (!$context || !$this->plugin->userHasEditorialRole($request, (int) $context->getId())) {
+        $user = $request->getUser();
+        if (!$context || !$user || !$this->plugin->userHasEditorialRole($request, (int) $context->getId())) {
             $this->jsonError('Akses ditolak: ceklist hanya tersedia bagi tim editor.', 403);
             return;
         }
@@ -67,6 +70,11 @@ class KisiEditorialOfficeHandler extends Handler
 
         if ($submissionId <= 0) {
             $this->jsonError('Parameter submissionId tidak valid.', 400);
+            return;
+        }
+
+        if (!$this->canUserAccessSubmissionChecklist($request, (int) $context->getId(), (int) $user->getId(), $submissionId)) {
+            $this->jsonError('Akses ditolak: ceklist internal tidak ditampilkan bagi penulis naskah ini.', 403);
             return;
         }
 
@@ -97,7 +105,8 @@ class KisiEditorialOfficeHandler extends Handler
             $submissionId,
             $stageId,
             $reviewRoundId,
-            $decisionType
+            $decisionType,
+            (int) $user->getId()
         );
 
         $this->sendJson($payload);
@@ -133,6 +142,11 @@ class KisiEditorialOfficeHandler extends Handler
 
         if ($submissionId <= 0 || !in_array($stageId, [ChecklistPresetProvider::STAGE_SUBMISSION, ChecklistPresetProvider::STAGE_REVIEW], true)) {
             $this->jsonError('Parameter submissionId atau stageId tidak valid.', 400);
+            return;
+        }
+
+        if (!$this->canUserAccessSubmissionChecklist($request, (int) $context->getId(), (int) $user->getId(), $submissionId)) {
+            $this->jsonError('Akses ditolak: ceklist internal tidak tersedia bagi penulis naskah ini.', 403);
             return;
         }
 
@@ -186,6 +200,11 @@ class KisiEditorialOfficeHandler extends Handler
             return;
         }
 
+        if (!$this->canUserAccessSubmissionChecklist($request, (int) $context->getId(), (int) $user->getId(), $submissionId)) {
+            $this->jsonError('Akses ditolak: ceklist internal tidak tersedia bagi penulis naskah ini.', 403);
+            return;
+        }
+
         $this->plugin->ensureDatabaseSchema();
         $service = new ChecklistStateService($this->plugin);
         $result = $service->recordSnapshot(
@@ -206,7 +225,8 @@ class KisiEditorialOfficeHandler extends Handler
     public function validateBeforeDecision($args, $request): void
     {
         $context = $request->getContext();
-        if (!$context || !$this->plugin->userHasEditorialRole($request, (int) $context->getId())) {
+        $user = $request->getUser();
+        if (!$context || !$user || !$this->plugin->userHasEditorialRole($request, (int) $context->getId())) {
             $this->jsonError('Akses ditolak.', 403);
             return;
         }
@@ -221,6 +241,11 @@ class KisiEditorialOfficeHandler extends Handler
             return;
         }
 
+        if (!$this->canUserAccessSubmissionChecklist($request, (int) $context->getId(), (int) $user->getId(), $submissionId)) {
+            $this->jsonError('Akses ditolak.', 403);
+            return;
+        }
+
         $this->plugin->ensureDatabaseSchema();
         $service = new ChecklistStateService($this->plugin);
         $state = $service->getStatePayload(
@@ -228,13 +253,22 @@ class KisiEditorialOfficeHandler extends Handler
             $submissionId,
             $stageId,
             $reviewRoundId,
-            $decisionType > 0 ? $decisionType : null
+            $decisionType > 0 ? $decisionType : null,
+            (int) $user->getId()
         );
 
         $this->sendJson([
             'ok' => true,
             'readiness' => $state['readiness'],
         ]);
+    }
+
+    private function canUserAccessSubmissionChecklist($request, int $contextId, int $userId, int $submissionId): bool
+    {
+        if ($this->plugin->userHasManagerRole($request, $contextId)) {
+            return true;
+        }
+        return !ChecklistStateService::isUserAuthorOnlyOnSubmission($userId, $submissionId);
     }
 
     private function verifyCsrf($request): bool

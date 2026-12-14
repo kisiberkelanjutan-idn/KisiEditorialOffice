@@ -26,7 +26,8 @@ class ChecklistStateService
         int $submissionId,
         int $stageId,
         int $reviewRoundId = 0,
-        ?int $decisionType = null
+        ?int $decisionType = null,
+        int $currentUserId = 0
     ): array {
         $settings = $this->plugin->getEffectiveSettings($contextId);
         $stageItems = ChecklistPresetProvider::getItemsForStage($stageId, $settings);
@@ -47,6 +48,7 @@ class ChecklistStateService
         $checkedMap = [];
         $editorNote = '';
         $updatedAt = '';
+        $lastUpdatedById = 0;
 
         if ($draft) {
             $decoded = json_decode((string) ($draft->checked_items_json ?? ''), true);
@@ -55,6 +57,32 @@ class ChecklistStateService
             }
             $editorNote = (string) ($draft->editor_note ?? '');
             $updatedAt = (string) ($draft->updated_at ?? '');
+            $lastUpdatedById = (int) ($draft->updated_by_user_id ?? 0);
+        }
+
+        $activeUserIds = [];
+        if ($lastUpdatedById > 0) {
+            $activeUserIds[$lastUpdatedById] = true;
+        }
+        foreach ($checkedMap as $entry) {
+            if (is_array($entry) && !empty($entry['updated_by'])) {
+                $uid = (int) $entry['updated_by'];
+                if ($uid > 0) {
+                    $activeUserIds[$uid] = true;
+                }
+            }
+        }
+        $activeUserNames = $this->resolveUserDisplayNames(array_keys($activeUserIds));
+        $lastUpdatedByName = $lastUpdatedById > 0 ? ($activeUserNames[$lastUpdatedById] ?? ('Editor #' . $lastUpdatedById)) : '';
+        $itemEditorNames = [];
+        foreach ($checkedMap as $k => $entry) {
+            if (!is_array($entry)) {
+                continue;
+            }
+            $uid = (int) ($entry['updated_by'] ?? 0);
+            if ($uid > 0) {
+                $itemEditorNames[(string) $k] = $activeUserNames[$uid] ?? ('Editor #' . $uid);
+            }
         }
 
         $readiness = ChecklistPresetProvider::evaluateReadiness(
@@ -76,10 +104,14 @@ class ChecklistStateService
                 ? (bool) $settings['enableSubmissionStage']
                 : (bool) $settings['enableReviewStage'],
             'enforcement_mode' => $settings['enforcementMode'],
+            'current_user_id' => $currentUserId,
             'items' => $stageItems,
             'checked' => $checkedMap,
+            'item_editor_names' => $itemEditorNames,
             'editor_note' => $editorNote,
             'updated_at' => $updatedAt,
+            'last_updated_by_id' => $lastUpdatedById,
+            'last_updated_by_name' => $lastUpdatedByName,
             'auto_check' => $autoCheck,
             'readiness' => $readiness,
             'history' => $history,
@@ -117,28 +149,7 @@ class ChecklistStateService
             ? max(0, $requestedRoundId > 0 ? $requestedRoundId : (int) ($autoCheck['review_round_id'] ?? 0))
             : 0;
 
-        $sanitizedChecked = [];
-        $allowedKeys = [];
-        foreach ($stageItems as $it) {
-            $allowedKeys[(string) $it['key']] = true;
-        }
         $nowIso = date('c');
-        foreach ($checkedMap as $k => $entry) {
-            $cleanKey = (string) $k;
-            if (!isset($allowedKeys[$cleanKey]) || !is_array($entry)) {
-                continue;
-            }
-            $sanitizedChecked[$cleanKey] = [
-                'checked' => !empty($entry['checked']),
-                'note' => mb_substr(trim((string) ($entry['note'] ?? '')), 0, 500, 'UTF-8'),
-                'updated_by' => $userId,
-                'updated_at' => trim((string) ($entry['updated_at'] ?? '')) ?: $nowIso,
-            ];
-        }
-
-        $checkedJson = json_encode($sanitizedChecked, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES) ?: '{}';
-        $autoJson = json_encode($autoCheck, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES) ?: '{}';
-        $trimmedEditorNote = mb_substr(trim($editorNote), 0, 15000, 'UTF-8');
         $nowDb = date('Y-m-d H:i:s');
 
         $existing = $this->findActiveDraft($contextId, $submissionId, $stageId, $effectiveRoundId);
@@ -148,7 +159,53 @@ class ChecklistStateService
                 $existing = $legacyRoundZeroDraft;
             }
         }
+
+        $existingCheckedMap = [];
         if ($existing) {
+            $decodedExisting = json_decode((string) ($existing->checked_items_json ?? ''), true);
+            if (is_array($decodedExisting)) {
+                $existingCheckedMap = $decodedExisting;
+            }
+        }
+
+        $sanitizedChecked = self::mergeCheckedItemsPreservingAuthorship(
+            $checkedMap,
+            $existingCheckedMap,
+            $stageItems,
+            $userId,
+            $nowIso
+        );
+
+        $checkedJson = json_encode($sanitizedChecked, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES) ?: '{}';
+        $autoJson = json_encode($autoCheck, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES) ?: '{}';
+        $trimmedEditorNote = mb_substr(trim($editorNote), 0, 15000, 'UTF-8');
+
+        $handoverArchived = false;
+        if ($existing) {
+            $prevUserId = (int) ($existing->updated_by_user_id ?? 0);
+            $prevCheckedJson = (string) ($existing->checked_items_json ?? '{}');
+            $prevEditorNote = trim((string) ($existing->editor_note ?? ''));
+            $prevHasContent = self::hasMeaningfulChecklistContent($existingCheckedMap, $prevEditorNote);
+            $payloadChanged = ($prevCheckedJson !== $checkedJson || $prevEditorNote !== $trimmedEditorNote);
+
+            // When another editor edits an existing colleague's checklist draft, automatically archive
+            // the previous editor's version into shared history so nothing is ever lost across editors.
+            if ($prevUserId > 0 && $prevUserId !== $userId && $prevHasContent && $payloadChanged) {
+                $handoverArchived = $this->insertHistoryLogRow(
+                    $contextId,
+                    $submissionId,
+                    $stageId,
+                    (int) ($existing->review_round_id ?? $effectiveRoundId),
+                    0,
+                    $existing->target_decision !== null ? (int) $existing->target_decision : null,
+                    'editor_handover',
+                    $prevCheckedJson,
+                    $prevEditorNote,
+                    $prevUserId,
+                    (string) ($existing->updated_at ?? $nowDb)
+                );
+            }
+
             DB::table(KisiEditorialOfficeMigration::TABLE_NAME)
                 ->where('checklist_id', (int) $existing->checklist_id)
                 ->update([
@@ -184,14 +241,41 @@ class ChecklistStateService
             (string) $settings['enforcementMode']
         );
 
-        return [
+        $itemUserIds = [$userId => true];
+        foreach ($sanitizedChecked as $entry) {
+            if (!empty($entry['updated_by'])) {
+                $itemUserIds[(int) $entry['updated_by']] = true;
+            }
+        }
+        $resolvedNames = $this->resolveUserDisplayNames(array_keys($itemUserIds));
+        $itemEditorNames = [];
+        foreach ($sanitizedChecked as $k => $entry) {
+            $uid = (int) ($entry['updated_by'] ?? 0);
+            if ($uid > 0) {
+                $itemEditorNames[(string) $k] = $resolvedNames[$uid] ?? ('Editor #' . $uid);
+            }
+        }
+
+        $response = [
             'ok' => true,
             'saved_at' => $nowIso,
             'review_round_id' => $effectiveRoundId,
             'checked' => $sanitizedChecked,
+            'item_editor_names' => $itemEditorNames,
             'editor_note' => $trimmedEditorNote,
+            'last_updated_by_id' => $userId,
+            'last_updated_by_name' => $resolvedNames[$userId] ?? ('Editor #' . $userId),
+            'handover_archived' => $handoverArchived,
             'readiness' => $readiness,
         ];
+
+        if ($handoverArchived) {
+            $history = $this->getRecordedHistory($contextId, $submissionId, $stageId, $effectiveRoundId, $settings);
+            $response['history'] = $history;
+            $response['previous_item_notes'] = self::extractPreviousItemNotes($history);
+        }
+
+        return $response;
     }
 
     /**
@@ -265,7 +349,10 @@ class ChecklistStateService
             'saved_at' => (string) ($saved['saved_at'] ?? date('c')),
             'review_round_id' => $effectiveRoundId,
             'checked' => $sanitizedChecked,
+            'item_editor_names' => $saved['item_editor_names'] ?? [],
             'editor_note' => $trimmedEditorNote,
+            'last_updated_by_id' => $saved['last_updated_by_id'] ?? $userId,
+            'last_updated_by_name' => $saved['last_updated_by_name'] ?? '',
             'readiness' => $saved['readiness'] ?? [],
             'history' => $history,
             'previous_item_notes' => self::extractPreviousItemNotes($history),
@@ -330,7 +417,8 @@ class ChecklistStateService
         string $eventType,
         string $checkedJson,
         string $editorNote,
-        int $userId
+        int $userId,
+        ?string $createdAtOverride = null
     ): bool {
         try {
             if (!Schema::hasTable(KisiEditorialOfficeMigration::LOG_TABLE_NAME)) {
@@ -349,6 +437,7 @@ class ChecklistStateService
             if (
                 $latest
                 && (int) ($latest->decision_id ?? 0) === $decisionId
+                && (int) ($latest->created_by_user_id ?? 0) === $userId
                 && (string) ($latest->checked_items_json ?? '') === $checkedJson
                 && (string) ($latest->editor_note ?? '') === $editorNote
             ) {
@@ -358,6 +447,7 @@ class ChecklistStateService
                 }
             }
 
+            $createdAt = trim((string) ($createdAtOverride ?? '')) ?: date('Y-m-d H:i:s');
             DB::table(KisiEditorialOfficeMigration::LOG_TABLE_NAME)->insert([
                 'context_id' => $contextId,
                 'submission_id' => $submissionId,
@@ -369,12 +459,127 @@ class ChecklistStateService
                 'checked_items_json' => $checkedJson,
                 'editor_note' => $editorNote,
                 'created_by_user_id' => $userId,
-                'created_at' => date('Y-m-d H:i:s'),
+                'created_at' => $createdAt,
             ]);
             return true;
         } catch (\Throwable $e) {
             return false;
         }
+    }
+
+    /**
+     * Check whether a non-manager user is strictly assigned as an Author on this specific submission
+     * (without any editorial stage assignment), preventing authors from viewing internal editorial notes
+     * on their own manuscript while allowing all editorial colleagues full shared visibility.
+     */
+    public static function isUserAuthorOnlyOnSubmission(int $userId, int $submissionId): bool
+    {
+        if ($userId <= 0 || $submissionId <= 0) {
+            return false;
+        }
+        try {
+            if (!Schema::hasTable('stage_assignments') || !Schema::hasTable('user_groups')) {
+                return false;
+            }
+            $roleIds = DB::table('stage_assignments as sa')
+                ->join('user_groups as ug', 'ug.user_group_id', '=', 'sa.user_group_id')
+                ->where('sa.submission_id', $submissionId)
+                ->where('sa.user_id', $userId)
+                ->pluck('ug.role_id')
+                ->map(static fn ($v): int => (int) $v)
+                ->all();
+
+            if (empty($roleIds)) {
+                return false;
+            }
+
+            $authorRoleId = defined('\PKP\security\Role::ROLE_ID_AUTHOR')
+                ? (int) constant('\PKP\security\Role::ROLE_ID_AUTHOR')
+                : 65536;
+            $editorialRoleIds = [1, 16, 17, 4097];
+
+            $isAuthor = in_array($authorRoleId, $roleIds, true);
+            $hasEditorialAssignment = !empty(array_intersect($editorialRoleIds, $roleIds));
+
+            return $isAuthor && !$hasEditorialAssignment;
+        } catch (\Throwable $e) {
+            return false;
+        }
+    }
+
+    /**
+     * Check whether a checklist state contains at least one checked box, item note, or summary note.
+     *
+     * @param array<string, mixed> $checkedMap
+     */
+    public static function hasMeaningfulChecklistContent(array $checkedMap, string $editorNote): bool
+    {
+        if (trim($editorNote) !== '') {
+            return true;
+        }
+        foreach ($checkedMap as $entry) {
+            if (!is_array($entry)) {
+                continue;
+            }
+            if (!empty($entry['checked']) || trim((string) ($entry['note'] ?? '')) !== '') {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * Sanitize incoming checklist items while preserving original `updated_by` and `updated_at`
+     * on items that were NOT modified by the current editor, so multi-editor collaboration never
+     * erases who originally entered a colleague's check or note.
+     *
+     * @param array<string, mixed>             $incomingCheckedMap
+     * @param array<string, mixed>             $existingCheckedMap
+     * @param array<int, array<string, mixed>> $stageItems
+     * @return array<string, array<string, mixed>>
+     */
+    public static function mergeCheckedItemsPreservingAuthorship(
+        array $incomingCheckedMap,
+        array $existingCheckedMap,
+        array $stageItems,
+        int $currentUserId,
+        string $nowIso
+    ): array {
+        $allowedKeys = [];
+        foreach ($stageItems as $it) {
+            $allowedKeys[(string) ($it['key'] ?? '')] = true;
+        }
+
+        $sanitized = [];
+        foreach ($incomingCheckedMap as $k => $entry) {
+            $cleanKey = (string) $k;
+            if (!isset($allowedKeys[$cleanKey]) || !is_array($entry)) {
+                continue;
+            }
+
+            $newChecked = !empty($entry['checked']);
+            $newNote = mb_substr(trim((string) ($entry['note'] ?? '')), 0, 500, 'UTF-8');
+
+            $prev = (isset($existingCheckedMap[$cleanKey]) && is_array($existingCheckedMap[$cleanKey]))
+                ? $existingCheckedMap[$cleanKey]
+                : null;
+
+            $prevChecked = $prev !== null ? !empty($prev['checked']) : false;
+            $prevNote = $prev !== null ? trim((string) ($prev['note'] ?? '')) : '';
+            $prevUpdatedBy = $prev !== null ? (int) ($prev['updated_by'] ?? 0) : 0;
+            $prevUpdatedAt = $prev !== null ? trim((string) ($prev['updated_at'] ?? '')) : '';
+
+            $unchangedFromExisting = ($prev !== null && $prevChecked === $newChecked && $prevNote === $newNote);
+
+            $sanitized[$cleanKey] = [
+                'checked' => $newChecked,
+                'note' => $newNote,
+                'updated_by' => ($unchangedFromExisting && $prevUpdatedBy > 0) ? $prevUpdatedBy : $currentUserId,
+                'updated_at' => ($unchangedFromExisting && $prevUpdatedAt !== '') ? $prevUpdatedAt : $nowIso,
+            ];
+        }
+
+        return $sanitized;
     }
 
     private function findActiveDraft(int $contextId, int $submissionId, int $stageId, int $reviewRoundId)
@@ -549,6 +754,9 @@ class ChecklistStateService
         if ($eventType === 'sent_to_author') {
             return 'Dikirim ke Penulis (Discussion)';
         }
+        if ($eventType === 'editor_handover') {
+            return 'Pemeriksaan Editor Sebelumnya';
+        }
         if ($eventType === 'stage_draft') {
             return 'Ceklist Tahap/Putaran Sebelumnya';
         }
@@ -581,6 +789,7 @@ class ChecklistStateService
                     'checked' => !empty($it['checked']),
                     'stage_label' => (string) ($h['stage_label'] ?? ''),
                     'event_label' => (string) ($h['event_label'] ?? ''),
+                    'editor_id' => (int) ($h['editor_id'] ?? 0),
                     'editor_name' => (string) ($h['editor_name'] ?? ''),
                     'updated_at' => (string) ($h['updated_at'] ?? ''),
                 ];
@@ -616,14 +825,15 @@ class ChecklistStateService
         $userIds = [];
         $roundIds = [];
 
-        // 1. Permanent snapshot logs (sent_to_author, manual_snapshot, decision)
+        // 1. Permanent snapshot logs (sent_to_author, editor_handover, manual_snapshot, decision)
+        // Shared across ALL editors assigned to the journal/submission (no per-user filtering)
         try {
             if (Schema::hasTable(KisiEditorialOfficeMigration::LOG_TABLE_NAME)) {
                 $logRows = DB::table(KisiEditorialOfficeMigration::LOG_TABLE_NAME)
                     ->where('context_id', $contextId)
                     ->where('submission_id', $submissionId)
                     ->orderByDesc('log_id')
-                    ->limit(15)
+                    ->limit(25)
                     ->get();
 
                 foreach ($logRows as $lr) {
@@ -741,6 +951,11 @@ class ChecklistStateService
                 ? ('Step Review' . ($roundNum > 0 ? (' · Putaran ' . $roundNum) : ''))
                 : 'Step Submission';
 
+            $entryUserId = (int) $entry['user_id'];
+            $resolvedEditorName = $entryUserId > 0
+                ? ($editorNames[$entryUserId] ?? ('Editor #' . $entryUserId))
+                : '';
+
             $out[] = [
                 'id' => (string) $entry['id'],
                 'source' => (string) $entry['source'],
@@ -752,7 +967,8 @@ class ChecklistStateService
                 'review_round_number' => $roundNum,
                 'decision_id' => (int) $entry['decision_id'],
                 'target_decision' => $entry['target_decision'],
-                'editor_name' => $editorNames[(int) $entry['user_id']] ?? '',
+                'editor_id' => $entryUserId,
+                'editor_name' => $resolvedEditorName,
                 'checked_count' => $details['checked_count'],
                 'total_items' => $details['total_items'],
                 'core_checked' => $details['core_checked'],
@@ -764,7 +980,7 @@ class ChecklistStateService
                 'updated_at' => (string) $entry['updated_at'],
             ];
 
-            if (count($out) >= 12) {
+            if (count($out) >= 20) {
                 break;
             }
         }
@@ -787,7 +1003,7 @@ class ChecklistStateService
             if (Schema::hasTable('user_settings')) {
                 $rows = DB::table('user_settings')
                     ->whereIn('user_id', $ids)
-                    ->whereIn('setting_name', ['givenName', 'familyName'])
+                    ->whereIn('setting_name', ['preferredPublicName', 'givenName', 'familyName'])
                     ->get();
                 $parts = [];
                 foreach ($rows as $row) {
@@ -799,7 +1015,10 @@ class ChecklistStateService
                     }
                 }
                 foreach ($parts as $uid => $p) {
-                    $full = trim(((string) ($p['givenName'] ?? '')) . ' ' . ((string) ($p['familyName'] ?? '')));
+                    $pref = trim((string) ($p['preferredPublicName'] ?? ''));
+                    $full = $pref !== ''
+                        ? $pref
+                        : trim(((string) ($p['givenName'] ?? '')) . ' ' . ((string) ($p['familyName'] ?? '')));
                     if ($full !== '') {
                         $names[$uid] = $full;
                     }

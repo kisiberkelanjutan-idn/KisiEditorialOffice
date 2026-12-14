@@ -141,6 +141,7 @@ class KisiEditorialOfficePlugin extends GenericPlugin
             Role::ROLE_ID_SITE_ADMIN,
             Role::ROLE_ID_MANAGER,
             Role::ROLE_ID_SUB_EDITOR,
+            Role::ROLE_ID_ASSISTANT,
         ];
 
         $router = $request->getRouter();
@@ -166,6 +167,70 @@ class KisiEditorialOfficePlugin extends GenericPlugin
             }
         }
 
+        // Resilient DB fallback for active editorial user-group assignments in OJS 3.5
+        try {
+            $userId = method_exists($user, 'getId') ? (int) $user->getId() : 0;
+            if (
+                $userId > 0
+                && class_exists(\Illuminate\Support\Facades\DB::class)
+                && class_exists(\Illuminate\Support\Facades\Schema::class)
+                && \Illuminate\Support\Facades\Schema::hasTable('user_user_groups')
+                && \Illuminate\Support\Facades\Schema::hasTable('user_groups')
+            ) {
+                $q = \Illuminate\Support\Facades\DB::table('user_user_groups as uug')
+                    ->join('user_groups as ug', 'ug.user_group_id', '=', 'uug.user_group_id')
+                    ->where('uug.user_id', $userId)
+                    ->whereIn('ug.role_id', $editorialRoles)
+                    ->where(static function ($subQ) use ($contextId): void {
+                        $subQ->where('ug.context_id', $contextId)
+                            ->orWhere('ug.role_id', Role::ROLE_ID_SITE_ADMIN);
+                    });
+
+                $now = date('Y-m-d H:i:s');
+                if (\Illuminate\Support\Facades\Schema::hasColumn('user_user_groups', 'date_start')) {
+                    $q->where(static function ($subQ) use ($now): void {
+                        $subQ->whereNull('uug.date_start')->orWhere('uug.date_start', '<=', $now);
+                    });
+                }
+                if (\Illuminate\Support\Facades\Schema::hasColumn('user_user_groups', 'date_end')) {
+                    $q->where(static function ($subQ) use ($now): void {
+                        $subQ->whereNull('uug.date_end')->orWhere('uug.date_end', '>=', $now);
+                    });
+                }
+
+                if ($q->exists()) {
+                    return true;
+                }
+            }
+        } catch (\Throwable $e) {
+            // Non-fatal fallback
+        }
+
+        return false;
+    }
+
+    public function userHasManagerRole($request, ?int $contextId = null): bool
+    {
+        if (!$request) {
+            return false;
+        }
+        $user = $request->getUser();
+        if (!$user) {
+            return false;
+        }
+        if ($contextId === null) {
+            $context = $request->getContext();
+            $contextId = $context ? (int) $context->getId() : PKPApplication::SITE_CONTEXT_ID;
+        }
+        $mgrRoles = [
+            Role::ROLE_ID_SITE_ADMIN,
+            Role::ROLE_ID_MANAGER,
+        ];
+        if (method_exists($user, 'hasRole')) {
+            if ($user->hasRole($mgrRoles, $contextId) || $user->hasRole([Role::ROLE_ID_SITE_ADMIN], PKPApplication::CONTEXT_ID_NONE)) {
+                return true;
+            }
+        }
         return false;
     }
 

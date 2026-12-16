@@ -1067,4 +1067,24 @@ class ChecklistStateService
         }
         return $out;
     }
+
+    /**
+     * Constant-time CSRF validation helper accepting form/query vars, X-Csrf-Token header, or JSON payload token.
+     *
+     * @param array<int, string> $candidates
+     */
+    public static function matchesCsrfToken(string $sessionToken, array $candidates): bool
+    {
+        $cleanSession = trim($sessionToken);
+        if ($cleanSession === '') {
+            return false;
+        }
+        foreach ($candidates as $candidate) {
+            $cleanCandidate = trim((string) $candidate);
+            if ($cleanCandidate !== '' && hash_equals($cleanSession, $cleanCandidate)) {
+                return true;
+            }
+        }
+        return false;
+    }
 }

@@ -368,6 +368,29 @@ assertTrue(
     'Cross-editor shared history access (including Editorial Assistant), author-only guard, automatic handover archive, and collaborator attribution UI are fully wired'
 );
 
+// 8. CSRF JSON/header validation & TinyMCE 7 Discussion sync hardening
+assertTrue(
+    ChecklistStateService::matchesCsrfToken('', ['abc']) === false
+        && ChecklistStateService::matchesCsrfToken('secret123', ['', 'wrong']) === false
+        && ChecklistStateService::matchesCsrfToken('secret123', ['', 'secret123']) === true
+        && ChecklistStateService::matchesCsrfToken('secret123', ['wrong', 'secret123']) === true,
+    'ChecklistStateService::matchesCsrfToken validates non-empty tokens in constant time and fails closed when session token is empty'
+);
+
+assertTrue(
+    strpos($handlerSrc, 'verifyCsrf($request, $body)') !== false
+        && strpos($handlerSrc, 'ChecklistStateService::matchesCsrfToken') !== false
+        && strpos($handlerSrc, 'HTTP_X_CSRF_TOKEN') !== false
+        && strpos($pluginSrc, 'resolveCsrfToken') !== false
+        && strpos($jsSrc, 'resolveCsrfToken') !== false
+        && strpos($jsSrc, 'syncDiscussionRichTextEditor') !== false
+        && strpos($jsSrc, 'ed.initialized') !== false
+        && strpos($jsSrc, 'triggerSave') !== false
+        && strpos($jsSrc, 'buildFallbackNotesFromChecklistSelection') !== false
+        && strpos($jsSrc, 'data-keo-query-bound') !== false,
+    'Backend CSRF accepts JSON/X-Csrf-Token alongside form tokens, and Add Discussion syncs TinyMCE 7 + checklist fallback cleanly'
+);
+
 if ($failures > 0) {
     fwrite(STDERR, "\nTotal test failures: {$failures}\n");
     exit(1);

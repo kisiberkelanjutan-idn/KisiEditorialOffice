@@ -208,6 +208,20 @@
         return base + (qs ? (sep + qs) : '');
     }
 
+    function resolveCsrfToken() {
+        if (cfg && cfg.csrfToken) {
+            return String(cfg.csrfToken);
+        }
+        var meta = document.querySelector('meta[name="csrf-token"]');
+        if (meta && meta.getAttribute('content')) {
+            return String(meta.getAttribute('content'));
+        }
+        if (window.pkp && window.pkp.currentUser && window.pkp.currentUser.csrfToken) {
+            return String(window.pkp.currentUser.csrfToken);
+        }
+        return '';
+    }
+
     function isStageActiveInSettings(stageId) {
         if (stageId === STAGE_SUB) {
             return !!cfg.enableSubmissionStage;
@@ -330,6 +344,39 @@
         }
     }
 
+    function buildFallbackNotesFromChecklistSelection() {
+        if (!state.data) {
+            return '';
+        }
+        var items = Array.isArray(state.data.items) ? state.data.items : [];
+        var checkedMap = state.data.checked || {};
+        var anyTouched = false;
+        var unmetLines = [];
+        var checkedLines = [];
+
+        items.forEach(function (it) {
+            var key = String(it.key || '');
+            var entry = checkedMap[key] || {};
+            var title = String(it.title || key);
+            var note = entry.note ? String(entry.note).trim() : '';
+            if (entry.checked) {
+                anyTouched = true;
+                checkedLines.push('- [Terpenuhi] ' + title + (note ? (': ' + note) : ''));
+            } else {
+                var hint = note || String(it.feedback_snippet || 'Perlu dilengkapi/diperbaiki.');
+                unmetLines.push('- [Perlu Perbaikan] ' + title + ': ' + hint);
+            }
+        });
+
+        if (!anyTouched) {
+            return '';
+        }
+        if (unmetLines.length > 0) {
+            return unmetLines.join('\n');
+        }
+        return 'Seluruh butir kelengkapan dasar telah terpenuhi:\n' + checkedLines.join('\n');
+    }
+
     function queueSaveDraft() {
         state.saveDirty = true;
         setSaveStatus('saving', 'Menyimpan...');
@@ -354,15 +401,16 @@
         state.saveDirty = false;
         setSaveStatus('saving', 'Menyimpan...');
         var url = buildUrl('saveState', {});
+        var csrfToken = resolveCsrfToken();
         return fetch(url, {
             method: 'POST',
             credentials: 'same-origin',
             headers: {
                 'Content-Type': 'application/json',
-                'X-Csrf-Token': String(cfg.csrfToken || '')
+                'X-Csrf-Token': csrfToken
             },
             body: JSON.stringify({
-                csrfToken: String(cfg.csrfToken || ''),
+                csrfToken: csrfToken,
                 submissionId: state.submissionId,
                 stageId: state.stageId,
                 reviewRoundId: state.reviewRoundId,
@@ -499,15 +547,16 @@
         setSaveStatus('saving', 'Menyimpan riwayat...');
 
         var url = buildUrl('recordSnapshot', {});
+        var csrfToken = resolveCsrfToken();
         return fetch(url, {
             method: 'POST',
             credentials: 'same-origin',
             headers: {
                 'Content-Type': 'application/json',
-                'X-Csrf-Token': String(cfg.csrfToken || '')
+                'X-Csrf-Token': csrfToken
             },
             body: JSON.stringify({
-                csrfToken: String(cfg.csrfToken || ''),
+                csrfToken: csrfToken,
                 submissionId: state.submissionId,
                 stageId: state.stageId,
                 reviewRoundId: state.reviewRoundId,
@@ -1062,7 +1111,55 @@
             return null;
         }
         return primaryItems.querySelector('[id^="component-grid-queries-queriesgrid-"] a.pkp_linkaction_addQuery')
+            || primaryItems.querySelector('a.pkp_linkaction_addQuery')
             || primaryItems.querySelector('a[href*="add-query"]');
+    }
+
+    function findTinyMceEditorForTextarea(commentTa) {
+        var tm = window.tinymce || window.tinyMCE || null;
+        if (!tm || !commentTa) {
+            return null;
+        }
+        var ed = null;
+        if (commentTa.id && typeof tm.get === 'function') {
+            ed = tm.get(commentTa.id);
+        }
+        if (!ed && Array.isArray(tm.editors)) {
+            for (var i = 0; i < tm.editors.length; i++) {
+                var candidate = tm.editors[i];
+                if (candidate && candidate.targetElm === commentTa) {
+                    ed = candidate;
+                    break;
+                }
+            }
+        }
+        return ed;
+    }
+
+    function syncDiscussionRichTextEditor(ed, commentTa, messageHtml) {
+        if (!ed || !ed.initialized || (typeof ed.getBody === 'function' && !ed.getBody())) {
+            return false;
+        }
+        if (typeof ed.setContent === 'function') {
+            ed.setContent(messageHtml);
+        }
+        if (typeof ed.save === 'function') {
+            ed.save();
+        }
+        if (commentTa && !String(commentTa.value || '').trim()) {
+            commentTa.value = messageHtml;
+        }
+        if (typeof ed.setDirty === 'function') {
+            ed.setDirty(true);
+        }
+        if (typeof ed.fire === 'function') {
+            ed.fire('change');
+        }
+        if (commentTa) {
+            commentTa.dispatchEvent(new Event('input', { bubbles: true }));
+            commentTa.dispatchEvent(new Event('change', { bubbles: true }));
+        }
+        return true;
     }
 
     function populateOjsDiscussionForm(formEl, subjectText, messagePlain, messageHtml) {
@@ -1078,12 +1175,11 @@
             }
         });
 
-        // 2. Keep "choose a predefined message..." empty without overriding Subject/Message when already empty
+        // 2. Keep "choose a predefined message..." empty without triggering template AJAX overwrite when already empty
         var tplSelect = formEl.querySelector('select#template, select[name="template"]');
         if (tplSelect && tplSelect.value !== '') {
             tplSelect.value = '';
             tplSelect.selectedIndex = 0;
-            tplSelect.dispatchEvent(new Event('change', { bubbles: true }));
         }
 
         // 3. Populate Subject
@@ -1094,7 +1190,7 @@
             subjInput.dispatchEvent(new Event('change', { bubbles: true }));
         }
 
-        // 4. Populate Message (underlying textarea + async-initialized TinyMCE editor)
+        // 4. Populate Message (underlying textarea + async-initialized TinyMCE 7 editor)
         var commentTa = formEl.querySelector('textarea[name="comment"]');
         if (commentTa) {
             commentTa.value = messageHtml;
@@ -1102,30 +1198,21 @@
             commentTa.dispatchEvent(new Event('change', { bubbles: true }));
 
             var tries = 0;
-            var maxTries = 25;
+            var maxTries = 60;
+            var initHooked = false;
             var applyToTinyMce = function () {
-                var mce = null;
-                if (window.tinymce && commentTa.id && typeof window.tinymce.get === 'function') {
-                    mce = window.tinymce.get(commentTa.id);
+                var ed = findTinyMceEditorForTextarea(commentTa);
+                if (!ed) {
+                    return false;
                 }
-                if (!mce && window.tinymce && Array.isArray(window.tinymce.editors)) {
-                    for (var i = 0; i < window.tinymce.editors.length; i++) {
-                        var ed = window.tinymce.editors[i];
-                        if (ed && ed.targetElm === commentTa) {
-                            mce = ed;
-                            break;
-                        }
-                    }
-                }
-                if (mce && typeof mce.setContent === 'function') {
-                    mce.setContent(messageHtml);
-                    if (typeof mce.save === 'function') {
-                        mce.save();
-                    }
-                    if (typeof mce.fire === 'function') {
-                        mce.fire('change');
-                    }
+                if (syncDiscussionRichTextEditor(ed, commentTa, messageHtml)) {
                     return true;
+                }
+                if (!initHooked && typeof ed.once === 'function') {
+                    initHooked = true;
+                    ed.once('init', function () {
+                        syncDiscussionRichTextEditor(ed, commentTa, messageHtml);
+                    });
                 }
                 return false;
             };
@@ -1138,6 +1225,28 @@
                     }
                 }, 100);
             }
+
+            // Guarantee TinyMCE -> textarea synchronization right before OJS validates/submits queryForm
+            if (!formEl.getAttribute('data-keo-query-bound')) {
+                formEl.setAttribute('data-keo-query-bound', '1');
+                var ensureSyncedBeforeSubmit = function () {
+                    var liveEd = findTinyMceEditorForTextarea(commentTa);
+                    if (liveEd && liveEd.initialized && typeof liveEd.save === 'function') {
+                        liveEd.save();
+                    }
+                    var tm = window.tinymce || window.tinyMCE || null;
+                    if (tm && typeof tm.triggerSave === 'function') {
+                        tm.triggerSave();
+                    }
+                    if (!String(commentTa.value || '').trim()) {
+                        commentTa.value = messageHtml;
+                    }
+                };
+                formEl.addEventListener('submit', ensureSyncedBeforeSubmit, true);
+                formEl.querySelectorAll('.submitFormButton, button[type="submit"], button[id^="submitFormButton"]').forEach(function (submitBtn) {
+                    submitBtn.addEventListener('click', ensureSyncedBeforeSubmit, true);
+                });
+            }
         }
     }
 
@@ -1145,7 +1254,21 @@
         syncItemNotesToSummary(container);
         var noteText = String((state.data && state.data.editor_note) || '').trim();
         if (noteText === '') {
-            showToast('Catatan Keputusan Internal Editor masih kosong. Isi catatan terlebih dahulu.');
+            var generatedFromChecklist = buildFallbackNotesFromChecklistSelection();
+            if (generatedFromChecklist !== '') {
+                noteText = generatedFromChecklist;
+                state.data.editor_note = generatedFromChecklist;
+                var scope = container || document.getElementById('keo-workflow-card');
+                var summaryBox = scope ? scope.querySelector('#keo-editor-summary-note') : document.getElementById('keo-editor-summary-note');
+                if (summaryBox) {
+                    summaryBox.value = generatedFromChecklist;
+                }
+                queueSaveDraft();
+            }
+        }
+
+        if (noteText === '') {
+            showToast('Centang butir ceklist atau isi Catatan Keputusan Internal Editor terlebih dahulu.');
             var sumTa = (container || document).querySelector('#keo-editor-summary-note');
             if (sumTa) {
                 sumTa.focus();
@@ -1169,11 +1292,19 @@
         var messageHtml = formatNotesHtmlForTinyMce(messagePlain);
 
         recordChecklistSnapshot('sent_to_author', false).finally(function () {
-            addBtn.click();
+            var liveAddBtn = findAddDiscussionButton() || addBtn;
+            if (!liveAddBtn) {
+                if (triggerBtn) {
+                    triggerBtn.disabled = false;
+                }
+                showToast('Tombol Add discussion tidak ditemukan pada tahap workflow ini.');
+                return;
+            }
+            liveAddBtn.click();
 
             var elapsed = 0;
             var pollMs = 120;
-            var timeoutMs = 10000;
+            var timeoutMs = 12000;
             var waitTimer = setInterval(function () {
                 elapsed += pollMs;
                 var allForms = document.querySelectorAll('form#queryForm');
@@ -1197,7 +1328,7 @@
                         if (triggerBtn) {
                             triggerBtn.disabled = false;
                         }
-                        showToast('Form Add discussion terisi. Periksa daftar participants & catatan lalu klik OK.');
+                        showToast('Form Add discussion terisi. Periksa daftar participants & pesan lalu klik OK untuk mengirim.');
                         return;
                     }
                 }

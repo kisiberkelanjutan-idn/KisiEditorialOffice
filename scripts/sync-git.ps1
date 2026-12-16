@@ -22,8 +22,9 @@ if (-not $gitCmd) {
 Push-Location $repoRoot
 try {
     if (-not $SkipHash) {
+        $global:LASTEXITCODE = 0
         & (Join-Path $scriptDir 'update-hashes.ps1')
-        if ($LASTEXITCODE -ne 0) { throw "update-hashes.ps1 failed with exit code $LASTEXITCODE" }
+        if ($LASTEXITCODE -and $LASTEXITCODE -ne 0) { throw "update-hashes.ps1 failed with exit code $LASTEXITCODE" }
     }
 
     if (Test-Path '.git') {

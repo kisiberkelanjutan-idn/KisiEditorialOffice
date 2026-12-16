@@ -314,8 +314,7 @@ class KisiEditorialOfficePlugin extends GenericPlugin
             $cssUrl = $basePluginUrl . '/styles/editorial-checklist.css?v=' . $this->assetVersion('styles/editorial-checklist.css');
             $jsUrl = $basePluginUrl . '/js/editorial-checklist.js?v=' . $this->assetVersion('js/editorial-checklist.js');
 
-            $session = method_exists($request, 'getSession') ? $request->getSession() : null;
-            $csrfToken = ($session && method_exists($session, 'token')) ? (string) $session->token() : '';
+            $csrfToken = $this->resolveCsrfToken($request);
 
             $config = [
                 'apiBaseUrl' => $dispatcher->url($request, PKPApplication::ROUTE_PAGE, $context->getPath(), 'kisiEditorialOffice'),
@@ -473,6 +472,26 @@ class KisiEditorialOfficePlugin extends GenericPlugin
         }
 
         return parent::manage($args, $request);
+    }
+
+    private function resolveCsrfToken($request): string
+    {
+        if (!$request || !method_exists($request, 'getSession')) {
+            return '';
+        }
+        $session = $request->getSession();
+        if (!$session) {
+            return '';
+        }
+        foreach (['token', 'getCSRFToken'] as $method) {
+            if (method_exists($session, $method)) {
+                $val = $session->$method();
+                if (is_string($val) && $val !== '') {
+                    return $val;
+                }
+            }
+        }
+        return '';
     }
 
     private function assetVersion(string $relativePath): string

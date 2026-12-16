@@ -126,12 +126,11 @@ class KisiEditorialOfficeHandler extends Handler
             return;
         }
 
-        if (!$this->verifyCsrf($request)) {
+        $body = $this->readJsonBody();
+        if (!$this->verifyCsrf($request, $body)) {
             $this->jsonError('Token keamanan CSRF tidak valid.', 403);
             return;
         }
-
-        $body = $this->readJsonBody();
         $submissionId = (int) ($body['submissionId'] ?? $request->getUserVar('submissionId'));
         $stageId = (int) ($body['stageId'] ?? $request->getUserVar('stageId'));
         $reviewRoundId = (int) ($body['reviewRoundId'] ?? $request->getUserVar('reviewRoundId') ?? 0);
@@ -180,12 +179,11 @@ class KisiEditorialOfficeHandler extends Handler
             return;
         }
 
-        if (!$this->verifyCsrf($request)) {
+        $body = $this->readJsonBody();
+        if (!$this->verifyCsrf($request, $body)) {
             $this->jsonError('Token keamanan CSRF tidak valid.', 403);
             return;
         }
-
-        $body = $this->readJsonBody();
         $submissionId = (int) ($body['submissionId'] ?? $request->getUserVar('submissionId'));
         $stageId = (int) ($body['stageId'] ?? $request->getUserVar('stageId'));
         $reviewRoundId = (int) ($body['reviewRoundId'] ?? $request->getUserVar('reviewRoundId') ?? 0);
@@ -271,20 +269,41 @@ class KisiEditorialOfficeHandler extends Handler
         return !ChecklistStateService::isUserAuthorOnlyOnSubmission($userId, $submissionId);
     }
 
-    private function verifyCsrf($request): bool
+    /**
+     * Validate CSRF token from OJS form vars, X-Csrf-Token header, or JSON payload.
+     *
+     * @param array<string, mixed> $body
+     */
+    private function verifyCsrf($request, array $body = []): bool
     {
-        if (method_exists($request, 'checkCSRF')) {
-            return (bool) $request->checkCSRF();
-        }
-        $session = method_exists($request, 'getSession') ? $request->getSession() : null;
-        $sessionToken = ($session && method_exists($session, 'token')) ? (string) $session->token() : '';
-        if ($sessionToken === '') {
+        if (method_exists($request, 'checkCSRF') && (bool) $request->checkCSRF()) {
             return true;
         }
-        $headerToken = (string) ($_SERVER['HTTP_X_CSRF_TOKEN'] ?? '');
-        $varToken = (string) ($request->getUserVar('csrfToken') ?? '');
-        $provided = $headerToken !== '' ? $headerToken : $varToken;
-        return $provided !== '' && hash_equals($sessionToken, $provided);
+
+        $session = method_exists($request, 'getSession') ? $request->getSession() : null;
+        $sessionToken = '';
+        if ($session) {
+            foreach (['token', 'getCSRFToken'] as $method) {
+                if (method_exists($session, $method)) {
+                    $candidate = trim((string) $session->$method());
+                    if ($candidate !== '') {
+                        $sessionToken = $candidate;
+                        break;
+                    }
+                }
+            }
+        }
+        if ($sessionToken === '') {
+            return false;
+        }
+
+        $candidates = [
+            trim((string) ($_SERVER['HTTP_X_CSRF_TOKEN'] ?? '')),
+            trim((string) ($request->getUserVar('csrfToken') ?? '')),
+            trim((string) ($body['csrfToken'] ?? '')),
+        ];
+
+        return ChecklistStateService::matchesCsrfToken($sessionToken, $candidates);
     }
 
     /**
